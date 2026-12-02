@@ -67,7 +67,7 @@ jobs:
       # Only for a crate with #[native_module]; `nsh add`, which scripts/check-nsh-add.sh uses, is in NSH 0.7.
       - name: Install NSH
         env:
-          NSH_VERSION: v0.7.1
+          NSH_VERSION: v0.8.0
         run: |
           curl -fsSL https://nsh.dev/install.sh | sh
           echo "$HOME/.nsh/bin" >> "$GITHUB_PATH"
@@ -111,7 +111,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y $LINUX_PACKAGES
       - name: Install NSH
         env:
-          NSH_VERSION: v0.7.1
+          NSH_VERSION: v0.8.0
         run: |
           curl -fsSL https://nsh.dev/install.sh | sh
           echo "$HOME/.nsh/bin" >> "$GITHUB_PATH"
