@@ -1,24 +1,4 @@
-// Dynamic workflow for /Users/hmziq/fo/nsh-microphone.
-//
-// Brief: build BOTH a Rust crate and a TypeScript package laid out like SuperNSH/biometrics
-// (.refs/biometrics), same API names and behavior, every behavior tested in both. GLM-5.3 Max
-// (the main-tier model) pinned on EVERY agent; audit up to 3 rounds per area, loop until zero
-// issues or the cap, report honestly when an area never converges. No commits, no pushes, no
-// other repos. STEP 0 (clone the five references into .refs/, read them) was done by the
-// launcher pre-launch; this script only verifies it before any area starts.
-//
-// Gates reconciliation (recorded in docs/decisions.md by area ci-meta): AGENTS.md forbids
-// building or testing on a developer machine ("GitHub Actions compiles and tests everything"),
-// so the only local deterministic gates are pure-formatting and parse-only checks
-// (`rustfmt --check`, `cargo fmt --all -- --check`, a YAML load of ci.yml). cargo clippy/test and
-// the NSH TS gates (`nsh check`/`nsh build`/`nsh test`) are AUTHORED into
-// .github/workflows/ci.yml for CI to run. The user forbade commits/pushes, so no CI run happens
-// in this task: every status claim stays "Authored (awaiting first CI run)" and the final report
-// says the gates were authored, not executed.
-
 const MODELS = {
-  // The user asked for GLM-5.3 Max on every area and every audit round. No vision work exists in
-  // this run, so there is no flash pin anywhere.
   pro: model("account:zai-individual-coding-plan/GLM-5.3$high"),
 };
 
@@ -44,10 +24,6 @@ ${FENCE}json
 {"findings": [{"file": "path", "issue": "what is wrong, quoting the frozen contract or the reference file", "fix": "the exact change to make"}], "contractLine": "one sentence copied VERBATIM from your specialist contract (your system prompt)"}
 ${FENCE}
 An empty findings array means clean. Return ONLY actionable findings: no PASS notes, no praise, no prose summary outside the block.`;
-
-// ---------------------------------------------------------------------------
-// Frozen contract. Every area implements exactly this slice; no decisions in flight.
-// ---------------------------------------------------------------------------
 
 const CONTRACT = `
 ## Repo conventions (AGENTS.md, hard rules)
@@ -241,10 +217,6 @@ const REFS_NOTE = `
 - cpal: .refs/cpal/src/{lib,platform,error,stream}.rs (device enumeration, StreamConfig, error kinds).
 - nsh at the pinned version: \`git -C .refs/nsh show v0.4.0:crates/nsh-core/src/<path>\` (HEAD is NOT 0.4.0; always read v0.4.0).
 - docs/brief.md in this repo is the original research brief; its edge cases are all covered by the contract above.`;
-
-// ---------------------------------------------------------------------------
-// Areas. Each owns a disjoint file set and runs implement -> gate -> audit(<=3, fix between).
-// ---------------------------------------------------------------------------
 
 interface AreaSpec {
   name: string;
@@ -579,8 +551,6 @@ References: .refs/biometrics/.github/workflows/ci.yml (the style to mirror), AGE
   },
 ];
 
-// ---------------------------------------------------------------------------
-
 interface AreaResult {
   name: string;
   status: "done" | "done-with-findings" | "failed";
@@ -616,7 +586,6 @@ async function specialist(name: string, fallback: string): Promise<{ persona: st
       const content = await files.read(p);
       return { persona: adapter + String(content).replace(/^---\n[\s\S]*?\n---\n/, "").trim(), source: p };
     } catch {
-      // try the next source
     }
   }
   return { persona: fallback, source: "fallback" };
@@ -648,7 +617,6 @@ async function recheckContractLine(handle: ReturnType<typeof agent>, persona: st
 async function rustfmtGate(rsFiles: string[], handle: ReturnType<typeof agent>): Promise<string> {
   const res = runOk(await world.run("rustfmt", ["--check", "--edition", "2024", ...rsFiles], { timeoutMs: 120000 }));
   if (res.ok) return "rustfmt clean";
-  // Formatting is mechanical: one fix round, then re-check.
   await ask(
     handle,
     `rustfmt --check reported formatting differences in your files. Fix them (running \`rustfmt --edition 2024 <file>\` on your own files is allowed — it only rewrites formatting, no build). Differences:\n${res.output}\n${RESULT_FOOTER}`,
@@ -717,12 +685,10 @@ async function runArea(area: AreaSpec): Promise<AreaResult> {
       : "unverified";
     if (Array.isArray(first.blockers)) out.blockers = (first.blockers as unknown[]).map(String).slice(0, 10);
 
-    // Scoped deterministic gate (pure formatting / parse only — AGENTS.md forbids builds locally).
     report({ name: area.name, phase: "gating", summary: "scoped formatting/parse gate" }, "areas");
     if (area.gate === "rustfmt" && area.rsFiles) out.gate = await rustfmtGate(area.rsFiles, impl);
     else if (area.gate === "yaml") out.gate = await yamlGate();
 
-    // Audit loop: up to 3 audit rounds, fix between, until zero issues or the cap.
     const auditPersona = await specialist(area.auditPersona, PRO_FALLBACK);
     let rounds = 0;
     let converged = false;
@@ -781,8 +747,6 @@ async function runArea(area: AreaSpec): Promise<AreaResult> {
   }
 }
 
-// ---------------------------------------------------------------------------
-
 artifact.board("areas", {
   key: "name",
   status: "phase",
@@ -808,7 +772,6 @@ try {
 
 phase("Run every area's own chain in parallel: implement, gate, audit up to 3 rounds with fixes between");
 
-// docs/parity.md has two writers (Flutter part, then RN/cpal part) chained on one file.
 const parityFirst = runArea(AREAS.find((a) => a.name === "parity")!);
 const paritySecond = (async (): Promise<AreaResult> => {
   await parityFirst;
@@ -905,11 +868,9 @@ ${AUDIT_FOOTER}`;
     });
   }
 
-  // cargo fmt --all -- --check at the join: it needs every area's files (pure formatting).
   const fmt = runOk(await world.run("cargo", ["fmt", "--all", "--", "--check"], { timeoutMs: 120000 }));
 
   if (joinFindings.length > 0 || !fmt.ok) {
-    // Route each finding to the area that owns the file; the fmt diffs are parsed per file.
     const byArea = new Map<string, string[]>();
     const add = (areaName: string, finding: string) => {
       const list = byArea.get(areaName) ?? [];
@@ -941,7 +902,6 @@ ${AUDIT_FOOTER}`;
     }
   }
 
-  // One re-check by the same auditor, plus the whole-tree fmt gate again.
   let still = -1;
   if (joinFindings.length > 0) {
     const recheck = jsonBlock(
