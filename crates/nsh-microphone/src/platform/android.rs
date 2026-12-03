@@ -1,16 +1,3 @@
-//! Android: `AudioRecord` reads PCM16 over JNI, through the VM and app context `ndk-context`
-//! carries.
-//!
-//! The app's manifest must declare `android.permission.RECORD_AUDIO`, and API 34+ additionally
-//! wants the `microphone` foreground-service type on any service that records while backgrounded;
-//! both are app requirements this library cannot grant. Runtime permissions need API 23+ — below
-//! that RECORD_AUDIO is granted at install.
-//!
-//! v1 records PCM16 only: `Wav` and `Pcm16bits` answer supported, compressed encoders do not.
-//! The configured rate is requested from the hardware and a carried linear resample delivers
-//! chunks at that rate when the hardware chose another. A file output accumulates in memory and
-//! `write_wav` writes it on stop.
-
 use std::{
     ffi::{c_char, c_int, c_void},
     panic::{AssertUnwindSafe, catch_unwind},
@@ -40,58 +27,38 @@ use crate::{
     },
 };
 
-/// `MediaRecorder.AudioSource.MIC`; the contract pins it — record itself defaults to DEFAULT.
 const AUDIO_SOURCE_MIC: jint = 1;
-/// `AudioFormat.CHANNEL_IN_MONO` / `CHANNEL_IN_STEREO`.
 const CHANNEL_IN_MONO: jint = 16;
 const CHANNEL_IN_STEREO: jint = 12;
-/// `AudioFormat.ENCODING_PCM_16BIT`.
 const ENCODING_PCM_16BIT: jint = 2;
-/// `AudioRecord.STATE_INITIALIZED`.
 const STATE_INITIALIZED: jint = 1;
-/// `AudioRecord.RECORDSTATE_RECORDING`.
 const RECORDSTATE_RECORDING: jint = 3;
-/// `AudioRecord.ERROR_BAD_VALUE`; the other negatives are generic framework refusals.
 const ERROR_BAD_VALUE: jint = -2;
-/// `PackageManager.PERMISSION_GRANTED`.
 const PERMISSION_GRANTED: jint = 0;
-/// `AudioManager.GET_DEVICES_INPUTS`.
 const GET_DEVICES_INPUTS: jint = 1;
-/// Runtime permissions exist from API 23; below it RECORD_AUDIO is granted at install.
 const SDK_WITH_RUNTIME_PERMISSIONS: jint = 23;
-/// record's own request code for RECORD_AUDIO.
 const REQUEST_CODE: jint = 1001;
 const RECORD_AUDIO: &str = "android.permission.RECORD_AUDIO";
 
-/// How long `start` waits for the reader to build the `AudioRecord` before failing.
 const START_WINDOW: Duration = Duration::from_secs(5);
-/// How long a stop waits for the reader to finish before it detaches and fails.
 const JOIN_WINDOW: Duration = Duration::from_secs(3);
-/// How long a permission request watches the framework for the dialog's answer.
 const REQUEST_WINDOW: Duration = Duration::from_secs(30);
-/// Every wait between reads is this bounded poll; no call blocks forever.
 const POLL: Duration = Duration::from_millis(20);
 const REQUEST_POLL: Duration = Duration::from_millis(250);
 
-/// `JNI_GetCreatedJavaVMs`, found by name in `libnativehelper`.
 type GetCreatedVms = unsafe extern "C" fn(*mut *mut jni::sys::JavaVM, jsize, *mut jsize) -> jint;
 
-// bionic's libdl: the two calls `libc` would make, so the crate needs no `libc` dependency.
 unsafe extern "C" {
     fn dlopen(filename: *const c_char, flags: c_int) -> *mut c_void;
     fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
 }
 
-/// `RTLD_NOW` on bionic: resolve everything up front so a failure surfaces here, not later.
 const RTLD_NOW: c_int = 2;
 
-/// Set once `ndk-context` holds the VM and the application; it can be set only once.
 static CONTEXT: Mutex<bool> = Mutex::new(false);
 
-/// The one recording this backend runs, process-wide; `Recorder` hands out a single shared handle.
 static RECORDING: Mutex<Option<Recording>> = Mutex::new(None);
 
-/// Locks `mutex`; a poisoned lock is taken back rather than propagated, so no call path panics.
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
@@ -100,8 +67,6 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl From<jni::errors::Error> for RecorderError {
     fn from(error: jni::errors::Error) -> Self {
-        // A caught Java exception carries its text but no numeric code; ThrowFailed is the one
-        // that does. The audio layer's own statuses are attached where they occur.
         match error {
             jni::errors::Error::ThrowFailed(status) => {
                 RecorderError::new(ErrorKind::Backend).with_status(i64::from(status))
@@ -111,11 +76,8 @@ impl From<jni::errors::Error> for RecorderError {
     }
 }
 
-/// The VM of this process. An NSH app has no JVM of its own, so it is found through the runtime's
-/// library, as the biometrics crate finds it.
 fn find_vm() -> Result<*mut jni::sys::JavaVM, RecorderError> {
     // SAFETY: the names are valid C strings, and the symbol is called with the signature the JNI
-    // specification gives it.
     unsafe {
         let library = dlopen(c"libnativehelper.so".as_ptr(), RTLD_NOW);
         if library.is_null() {
@@ -135,7 +97,6 @@ fn find_vm() -> Result<*mut jni::sys::JavaVM, RecorderError> {
     }
 }
 
-/// Runs `work` on this thread, attached to the VM the process already runs.
 fn with_vm<R>(
     vm: *mut jni::sys::JavaVM,
     work: impl FnOnce(&mut Env<'_>) -> Result<R, RecorderError>,
@@ -144,21 +105,15 @@ fn with_vm<R>(
         return Err(RecorderError::new(ErrorKind::Backend));
     }
     // SAFETY: the pointer came from the runtime's own `JNI_GetCreatedJavaVMs` or from
-    // `ndk-context`, and the VM lives as long as the process.
     let vm = unsafe { JavaVM::from_raw(vm) };
     vm.attach_current_thread(work)
 }
 
-/// Gives `ndk-context` the VM and the application, once — NSH does not start `ndk-context`
-/// itself. A context another runtime installed already is adopted untouched.
 fn ensure_context() -> Result<(), RecorderError> {
     let mut ready = lock(&CONTEXT);
     if *ready {
         return Ok(());
     }
-    // `ndk-context` has no try-get and asserts on a second initialization, and its getter panics
-    // while nothing is installed, so the probe is the only way to tell an existing context apart.
-    // The probe panics once on a fresh process; a silent hook keeps that out of the log.
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(|_| {}));
     let probe = catch_unwind(AssertUnwindSafe(ndk_context::android_context));
@@ -180,18 +135,15 @@ fn ensure_context() -> Result<(), RecorderError> {
         if application.is_null() {
             return Err(RecorderError::new(ErrorKind::Backend));
         }
-        // The global reference lives as long as the process, which is what `ndk-context` assumes.
         let global = env.new_global_ref(application)?;
         Ok::<_, RecorderError>(global.into_raw().cast::<c_void>())
     })?;
     // SAFETY: the VM and the application are the process's own, and the probe showed nothing is
-    // installed.
     unsafe { ndk_context::initialize_android_context(vm.cast(), context) };
     *ready = true;
     Ok(())
 }
 
-/// Runs `work` on this thread with the context installed and attached.
 fn attached<R>(
     work: impl FnOnce(&mut Env<'_>) -> Result<R, RecorderError>,
 ) -> Result<R, RecorderError> {
@@ -200,8 +152,6 @@ fn attached<R>(
     with_vm(vm.cast(), work)
 }
 
-/// Runs `work` on a fresh attached thread and answers through a oneshot, so the caller's executor
-/// never blocks on JNI or a poll window. A spawn failure or a lost thread answers Backend.
 fn dispatched<R: Send + 'static>(
     work: impl FnOnce(&mut Env<'_>) -> Result<R, RecorderError> + Send + 'static,
 ) -> BackendFuture<'static, Result<R, RecorderError>> {
@@ -216,25 +166,21 @@ fn dispatched<R: Send + 'static>(
         if spawned.is_err() {
             return Err(RecorderError::new(ErrorKind::Backend));
         }
-        // A lost thread drops the sender; that answers Backend like a failed spawn.
         listening
             .await
             .unwrap_or_else(|_| Err(RecorderError::new(ErrorKind::Backend)))
     })
 }
 
-/// The application `Context` `ndk-context` carries; the pointer is a global ref it owns.
 fn app_context<'local>(env: &mut Env<'local>) -> Result<JObject<'local>, RecorderError> {
     let context = ndk_context::android_context().context();
     if context.is_null() {
         return Err(RecorderError::new(ErrorKind::Backend));
     }
     // SAFETY: a live global ref held by `ndk-context` for the process's lifetime; `JObject` never
-    // frees a reference, so nothing deletes it here.
     Ok(unsafe { JObject::from_raw(env, context.cast()) })
 }
 
-/// `Build.VERSION.SDK_INT`.
 fn sdk_int(env: &mut Env<'_>) -> Result<jint, RecorderError> {
     Ok(env
         .get_static_field(
@@ -245,7 +191,6 @@ fn sdk_int(env: &mut Env<'_>) -> Result<jint, RecorderError> {
         .i()?)
 }
 
-/// A system service by name, such as `audio` for `AudioManager`.
 fn system_service<'local>(
     env: &mut Env<'local>,
     context: &JObject<'_>,
@@ -262,8 +207,6 @@ fn system_service<'local>(
         .l()?)
 }
 
-/// The resumed activity, walked out of `ActivityThread`'s private record of them — the same
-/// hidden API robius walks for biometric prompts. `None` on any failure; callers degrade, not fail.
 fn current_activity<'local>(env: &mut Env<'local>) -> Option<JObject<'local>> {
     let walked = (|| {
         let thread = env
@@ -322,8 +265,6 @@ fn current_activity<'local>(env: &mut Env<'local>) -> Option<JObject<'local>> {
                 .ok()?
                 .l()
                 .ok()?;
-            // One record failing its field reads fails the walk; the hidden API works for all
-            // records or none.
             let activity = env
                 .get_field(
                     &record,
@@ -352,7 +293,6 @@ fn current_activity<'local>(env: &mut Env<'local>) -> Option<JObject<'local>> {
     walked
 }
 
-/// Whether the framework reports `permission` granted on `context`.
 fn permission_granted(
     env: &mut Env<'_>,
     context: &JObject<'_>,
@@ -369,8 +309,6 @@ fn permission_granted(
         == PERMISSION_GRANTED)
 }
 
-/// RNAA's vocabulary over the framework's two answers: a shown rationale means denied, and
-/// never-asked cannot be told from don't-ask-again, so both are undetermined.
 fn permission_now(env: &mut Env<'_>) -> Result<PermissionState, RecorderError> {
     if sdk_int(env)? < SDK_WITH_RUNTIME_PERMISSIONS {
         return Ok(PermissionState::Granted);
@@ -401,8 +339,6 @@ fn permission_now(env: &mut Env<'_>) -> Result<PermissionState, RecorderError> {
     Ok(state)
 }
 
-/// Shows the system dialog through the resumed activity and watches the permission state for its
-/// answer. No observable answer inside the window resolves as cancelled.
 fn ask_permission(env: &mut Env<'_>) -> Result<PermissionState, RecorderError> {
     if sdk_int(env)? < SDK_WITH_RUNTIME_PERMISSIONS {
         return Ok(PermissionState::Granted);
@@ -413,7 +349,6 @@ fn ask_permission(env: &mut Env<'_>) -> Result<PermissionState, RecorderError> {
         return Ok(PermissionState::Granted);
     }
     let Some(activity) = current_activity(env) else {
-        // No activity is reachable: the dialog cannot be shown and the refusal stands.
         return Ok(PermissionState::Denied);
     };
     let element = JString::from_str(env, RECORD_AUDIO)?;
@@ -444,14 +379,12 @@ fn ask_permission(env: &mut Env<'_>) -> Result<PermissionState, RecorderError> {
             return Ok(PermissionState::Denied);
         }
         if began.elapsed() >= REQUEST_WINDOW {
-            // Dismissed or don't-ask-again: the framework answers those only to the activity.
             return Err(RecorderError::new(ErrorKind::Cancelled));
         }
         thread::sleep(REQUEST_POLL);
     }
 }
 
-/// The label of an input device, as record names one: the product name, when there is one.
 fn device_label(env: &mut Env<'_>, device: &JObject<'_>) -> Result<Option<String>, RecorderError> {
     let name = env
         .call_method(
@@ -476,7 +409,6 @@ fn device_label(env: &mut Env<'_>, device: &JObject<'_>) -> Result<Option<String
     Ok(Some(text.try_to_string(env)?))
 }
 
-/// The microphones `AudioManager` reports, record's own listing route.
 fn input_devices(env: &mut Env<'_>) -> Result<Vec<InputDevice>, RecorderError> {
     let context = app_context(env)?;
     let manager = system_service(env, &context, "audio")?;
@@ -532,12 +464,10 @@ fn input_devices(env: &mut Env<'_>) -> Result<Vec<InputDevice>, RecorderError> {
     Ok(found)
 }
 
-/// What the reader thread and the control calls share while one recording runs.
 struct Shared {
     stop: AtomicBool,
     paused: AtomicBool,
     done: AtomicBool,
-    /// Frames delivered at the configured rate; the stream output's duration.
     frames: AtomicU64,
     level: Mutex<Amplitude>,
     samples: Mutex<Vec<i16>>,
@@ -558,14 +488,12 @@ impl Shared {
     }
 }
 
-/// One running recording: the config it runs with and its reader thread.
 struct Recording {
     config: RecordConfig,
     shared: Arc<Shared>,
     handle: JoinHandle<()>,
 }
 
-/// Keeps the reader's first coded failure; it is what `stop` reports.
 fn fail(shared: &Shared, failure: RecorderError) {
     let mut slot = lock(&shared.failure);
     if slot.is_none() {
@@ -573,11 +501,8 @@ fn fail(shared: &Shared, failure: RecorderError) {
     }
 }
 
-/// A carried linear resampler over interleaved frames; the interpolation phase survives reads so
-/// chunk boundaries do not click.
 struct Resampler {
     channels: usize,
-    /// Input frames consumed per output frame.
     step: f64,
     position: f64,
     tail: Vec<i16>,
@@ -587,7 +512,6 @@ impl Resampler {
     fn new(source: u32, target: u32, channels: usize) -> Self {
         Self {
             channels,
-            // A zero target cannot come through Recorder; the guard keeps the loop total.
             step: if target == 0 {
                 1.0
             } else {
@@ -598,7 +522,6 @@ impl Resampler {
         }
     }
 
-    /// Appends the frames of `input`, resampled to the target rate, onto `output`.
     fn run(&mut self, input: &[i16], output: &mut Vec<i16>) {
         let channels = self.channels;
         let frames = input.len() / channels;
@@ -627,7 +550,6 @@ impl Resampler {
     }
 }
 
-/// Peak and a smoothed average of one read, normalized like record's `Amplitude`.
 fn note_level(shared: &Shared, samples: &[i16]) {
     let mut peak = 0.0f32;
     let mut sum = 0.0f32;
@@ -645,15 +567,12 @@ fn note_level(shared: &Shared, samples: &[i16]) {
     level.peak = peak.min(1.0);
 }
 
-/// A failed call may leave a Java exception pending, and JNI is undefined while one is; drop it.
 fn clear_pending(env: &Env<'_>) {
     if env.exception_check() {
         env.exception_clear();
     }
 }
 
-/// `AudioRecord`'s teardown, record's rule: stop only while RECORDING, then release. Best-effort —
-/// the recording's own failure is what `stop` reports, not this.
 fn release(env: &mut Env<'_>, recorder: &JObject<'_>) {
     clear_pending(env);
     let state = env
@@ -665,7 +584,6 @@ fn release(env: &mut Env<'_>, recorder: &JObject<'_>) {
         )
         .and_then(|value| value.i())
         .unwrap_or(0);
-    // A throw from one teardown call must not ride into the next; each step starts clear.
     clear_pending(env);
     if state == RECORDSTATE_RECORDING {
         let _ = env.call_method(recorder, jni_str!("stop"), jni_sig!("()V"), &[]);
@@ -674,8 +592,6 @@ fn release(env: &mut Env<'_>, recorder: &JObject<'_>) {
     let _ = env.call_method(recorder, jni_str!("release"), jni_sig!("()V"), &[]);
 }
 
-/// Builds a started `AudioRecord` with record's defaults: MIC source, PCM16, double the minimum
-/// buffer. Every failure releases the half-built recorder before it returns.
 fn open_recorder<'local>(
     env: &mut Env<'local>,
     config: &RecordConfig,
@@ -698,7 +614,6 @@ fn open_recorder<'local>(
         )?
         .i()?;
     if min < 0 {
-        // ERROR_BAD_VALUE is a bad argument; the other negatives refuse the configuration.
         return Err(if min == ERROR_BAD_VALUE {
             RecorderError::new(ErrorKind::InvalidArgument)
         } else {
@@ -706,7 +621,6 @@ fn open_recorder<'local>(
         }
         .with_status(i64::from(min)));
     }
-    // record doubles the minimum for a safety margin; the reads run one minimum at a time.
     let bytes = min.saturating_mul(2);
     let buffer_shorts = min as usize;
     let recorder = env.new_object(
@@ -759,9 +673,6 @@ fn open_recorder<'local>(
     Ok((recorder, actual as u32, buffer, buffer_shorts))
 }
 
-/// Streams the configured recording: reads the `AudioRecord` on this thread, resamples to the
-/// configured rate, feeds the level meter and the sink, and releases on the way out. `answered`
-/// carries the construction result to `start` before the loop begins.
 fn record(
     env: &mut Env<'_>,
     config: &RecordConfig,
@@ -843,7 +754,6 @@ fn record(
     outcome
 }
 
-/// The reader thread: one attached run that builds the recorder, streams it, and releases it.
 fn reader_thread(
     config: RecordConfig,
     sink: ChunkSink,
@@ -858,15 +768,12 @@ fn reader_thread(
     shared.done.store(true, Ordering::Relaxed);
 }
 
-/// Signals the reader, waits bounded for it, and joins it; `Err` means it never finished and stays
-/// detached to release the `AudioRecord` whenever it does.
 fn end(handle: JoinHandle<()>, shared: &Shared) -> Result<(), RecorderError> {
     shared.stop.store(true, Ordering::Relaxed);
     let began = Instant::now();
     while !shared.done.load(Ordering::Relaxed) {
         let waited = began.elapsed();
         if waited >= JOIN_WINDOW {
-            // The status carries how long the reader was given before it was left detached.
             return Err(
                 RecorderError::new(ErrorKind::Backend).with_status(waited.as_millis() as i64)
             );
@@ -877,8 +784,6 @@ fn end(handle: JoinHandle<()>, shared: &Shared) -> Result<(), RecorderError> {
     Ok(())
 }
 
-/// Frames to milliseconds, rounded. A zero rate cannot come through `Recorder`; the guard keeps
-/// the helper total for a direct backend caller.
 fn duration_ms(frames: u64, rate: u32) -> u64 {
     if rate == 0 {
         0
@@ -887,7 +792,6 @@ fn duration_ms(frames: u64, rate: u32) -> u64 {
     }
 }
 
-/// The reader's first coded failure, when it had one.
 fn failure_of(shared: &Shared) -> Option<RecorderError> {
     lock(&shared.failure).clone()
 }
@@ -911,10 +815,7 @@ impl Backend for NativeBackend {
         &self,
         encoder: Encoder,
     ) -> BackendFuture<'_, Result<bool, RecorderError>> {
-        Box::pin(async move {
-            // Android v1 records PCM16 and this layer writes the WAV container itself.
-            Ok(matches!(encoder, Encoder::Wav | Encoder::Pcm16bits))
-        })
+        Box::pin(async move { Ok(matches!(encoder, Encoder::Wav | Encoder::Pcm16bits)) })
     }
 
     fn start(&self, config: &RecordConfig, sink: ChunkSink) -> Result<(), RecorderError> {
@@ -944,13 +845,11 @@ impl Backend for NativeBackend {
                 Err(error)
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                // Construction never answered; the flag retires the thread whenever it does.
                 shared.stop.store(true, Ordering::Relaxed);
                 let _ = end(handle, &shared);
                 Err(RecorderError::new(ErrorKind::Backend))
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => {
-                // The reader died before answering; only a panic in the JNI layer lands here.
                 let _ = handle.join();
                 Err(RecorderError::new(ErrorKind::Backend))
             }
@@ -1032,7 +931,6 @@ impl Backend for NativeBackend {
                 return Err(RecorderError::new(ErrorKind::InvalidState));
             };
             end(recording.handle, &recording.shared)?;
-            // The output is discarded, so a reader failure ends it and still resolves clean.
             Ok(())
         })
     }

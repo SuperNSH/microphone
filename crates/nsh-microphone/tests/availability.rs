@@ -1,6 +1,3 @@
-//! The reactive availability read on `Headless`: it wakes only on change, and checks again on foreground.
-
-// nsh-testing exports `Headless` only off wasm32, so this test cannot exist there.
 #![cfg(not(target_arch = "wasm32"))]
 
 use std::{
@@ -21,14 +18,12 @@ use nsh_testing::Headless;
 
 static RUNS: AtomicUsize = AtomicUsize::new(0);
 static FAKE: OnceLock<FakeBackend> = OnceLock::new();
-/// The latest read's handle, which the Refresh button reaches without props.
 static HANDLE: Mutex<Option<MicrophoneAvailability>> = Mutex::new(None);
 
 fn fake() -> FakeBackend {
     FAKE.get_or_init(FakeBackend::new).clone()
 }
 
-/// The probe: the availability read as text, plus a button that refreshes it.
 #[component]
 pub fn Probe() -> impl IntoElement {
     view().child(reader()).child(
@@ -98,7 +93,6 @@ fn r_availability_wakes_only_on_change() -> Result<(), String> {
     let mut app = start()?;
     app.wait_for("ready granted true")?;
 
-    // Back and to the foreground with the same answer: the binding must not run again.
     let settled = RUNS.load(SeqCst);
     leave_foreground(&mut app)?;
     return_to_foreground(&mut app)?;
@@ -109,19 +103,16 @@ fn r_availability_wakes_only_on_change() -> Result<(), String> {
         "the same answer must not run the binding again"
     );
 
-    // The permission changed while the app was away; the foreground check must carry it in.
     leave_foreground(&mut app)?;
     fake.set_check_permissions(Ok(PermissionState::Denied));
     return_to_foreground(&mut app)?;
     app.wait_for("ready denied true")?;
 
-    // A failed check is a change too, and it reports its code.
     leave_foreground(&mut app)?;
     fake.set_check_permissions(Err(RecorderError::new(ErrorKind::Backend)));
     return_to_foreground(&mut app)?;
     app.wait_for("failed ERR_MICROPHONE_BACKEND")?;
 
-    // A refresh with a changed answer reaches the binding without leaving the foreground.
     fake.set_check_permissions(Ok(PermissionState::Granted));
     app.press("role:button[Refresh]")?;
     app.run_for(Duration::from_millis(50))?;

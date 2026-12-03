@@ -1,12 +1,9 @@
-//! The error model: every kind reports its stable code, and a platform status travels with its error.
-
 use std::sync::Arc;
 
 use nsh_microphone::{
     AudioChunk, ChunkSink, ErrorKind, FakeBackend, RecordConfig, Recorder, RecorderError,
 };
 
-/// A sink that drops every chunk: these tests watch the calls, not the audio.
 fn sink() -> ChunkSink {
     Arc::new(|_: AudioChunk| {})
 }
@@ -37,7 +34,6 @@ fn r_every_kind_reports_its_stable_code() {
         let error = RecorderError::new(kind);
         assert_eq!(error.kind(), kind);
         assert_eq!(error.code(), code);
-        // Display prints the code on the kind and the message on the error, as the TS side parses.
         assert_eq!(kind.to_string(), code);
         assert_eq!(error.to_string(), kind.message());
         assert!(!kind.message().is_empty());

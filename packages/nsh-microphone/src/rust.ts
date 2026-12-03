@@ -3,15 +3,10 @@ import type { ChunkSink, RecorderBackend } from "./backend";
 import { asRecorderError, recorderError } from "./errors";
 import type { Amplitude, Encoder, InputDevice, PermissionState, RecordConfig, StoppedRecording } from "./options";
 
-/**
- * The Rust crate's recording (`nsh-microphone/native`). The app or package must list the crate
- * under `"rust"` in `nsh.json`; importing this module without it fails the bundle.
- */
 export function rustBackend(): RecorderBackend {
   return new RustBackend();
 }
 
-/** Only the fields the crate reads; a file output becomes `path`, and an absent field keeps the crate's default. */
 function nativeConfig(config: RecordConfig): NativeRecordConfig {
   const native: NativeRecordConfig = {};
   if (config.sampleRate !== undefined) native.sampleRate = config.sampleRate;
@@ -24,7 +19,6 @@ function nativeConfig(config: RecordConfig): NativeRecordConfig {
 
 class RustBackend implements RecorderBackend {
   private readonly native = new NativeRecorder();
-  /** Ends the chunk listener of the running stream recording, when there is one. */
   private stopChunks: (() => void) | null = null;
 
   checkPermissions(): Promise<PermissionState> {
@@ -49,7 +43,6 @@ class RustBackend implements RecorderBackend {
   start(config: RecordConfig, sink: ChunkSink): Promise<void> {
     return this.settle(async () => {
       this.endChunks();
-      // An absent output is the default stream, as `RecordConfig` documents.
       if ((config.output?.kind ?? "stream") === "stream") {
         this.stopChunks = this.native.onChunk((chunk) =>
           sink({ data: Int16Array.from(chunk.data), sampleRate: chunk.sampleRate, channels: chunk.channels }),
@@ -65,7 +58,6 @@ class RustBackend implements RecorderBackend {
   }
 
   pause(): Promise<void> {
-    // The native pause and resume answer synchronously; a refusal throws.
     return this.settle(async () => this.native.pause());
   }
 
@@ -96,7 +88,6 @@ class RustBackend implements RecorderBackend {
   }
 
   dispose(): Promise<void> {
-    // The native class names it `release`: nsh-core reserves `dispose` for freeing the value.
     return this.settle(async () => {
       try {
         await this.native.release();

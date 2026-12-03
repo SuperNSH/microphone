@@ -1,5 +1,3 @@
-//! The start-time refusals, permission paths and late answers, driven through `FakeBackend`.
-
 use std::sync::{Arc, Mutex, PoisonError};
 
 use nsh_microphone::{
@@ -7,12 +5,10 @@ use nsh_microphone::{
     Recorder, RecorderError, RecordingState, StoppedRecording,
 };
 
-/// A sink that drops every chunk: these tests watch the calls, not the audio.
 fn sink() -> ChunkSink {
     Arc::new(|_: AudioChunk| {})
 }
 
-/// Yields until `ready` holds, so a spawned call has reached the backend.
 async fn settle(ready: impl Fn() -> bool) {
     for _ in 0..1000 {
         if ready() {
@@ -27,7 +23,6 @@ async fn settle(ready: impl Fn() -> bool) {
 async fn r_start_with_zero_sample_rate_is_invalid_argument() {
     let fake = FakeBackend::new();
     let recorder = Recorder::with_backend(fake.clone());
-    // `RecordConfig` is non-exhaustive, so a test outside the crate sets fields one by one.
     let mut config = RecordConfig::default();
     config.sample_rate = 0;
     let error = recorder.start(&config, sink()).await.unwrap_err();
@@ -54,7 +49,6 @@ async fn r_start_with_zero_or_three_channels_is_invalid_argument() {
     );
     assert_eq!(fake.starts(), 0);
 
-    // Stereo is the ceiling: two channels record.
     config.channels = 2;
     recorder.start(&config, sink()).await.unwrap();
     recorder.cancel().await.unwrap();
@@ -83,7 +77,6 @@ async fn r_start_with_zero_bit_rate_on_a_compressed_encoder_is_invalid_argument(
     assert_eq!(error.kind(), ErrorKind::InvalidArgument);
     assert_eq!(fake.starts(), 0);
 
-    // PCM carries no bit rate to negotiate, so zero is accepted there.
     config.encoder = Encoder::Wav;
     recorder.start(&config, sink()).await.unwrap();
     recorder.cancel().await.unwrap();
@@ -106,7 +99,6 @@ async fn r_an_unsupported_encoder_is_format_not_supported() {
     assert_eq!(fake.starts(), 0);
     assert!(!fake.recording());
 
-    // The refusal freed the gate: a supported encoder records next.
     fake.set_encoder_supported(Ok(true));
     recorder
         .start(&RecordConfig::default(), sink())
@@ -143,7 +135,6 @@ async fn r_denied_permission_is_permission_denied() {
     assert_eq!(direct.kind(), ErrorKind::PermissionDenied);
     assert_eq!(direct.code(), "ERR_MICROPHONE_PERMISSION_DENIED");
 
-    // An undetermined check followed by a denied request is the same refusal.
     fake.set_check_permissions(Ok(PermissionState::Undetermined));
     fake.set_request_permissions(Ok(PermissionState::Denied));
     let after_request = recorder
@@ -153,7 +144,6 @@ async fn r_denied_permission_is_permission_denied() {
     assert_eq!(after_request.kind(), ErrorKind::PermissionDenied);
     assert_eq!(fake.starts(), 0);
 
-    // The refusals claimed no gate: a granted check records.
     fake.set_check_permissions(Ok(PermissionState::Granted));
     recorder
         .start(&RecordConfig::default(), sink())
@@ -244,7 +234,6 @@ async fn r_chunks_pause_and_resume_with_the_recording() {
         channels: 1,
     }));
 
-    // Only the chunks delivered while Recording reached the sink.
     assert_eq!(
         *delivered.lock().unwrap_or_else(PoisonError::into_inner),
         vec![2, 4]
@@ -265,7 +254,6 @@ async fn r_a_late_stop_answer_after_cancel_is_ignored() {
         .unwrap();
     fake.hold_stop();
 
-    // The stop future is !Send (`BackendFuture` adds no Send), so it drives on this task.
     let mut call = std::pin::pin!(recorder.stop());
     tokio::select! {
         _ = call.as_mut() => panic!("the stop resolved while the backend held it"),
@@ -276,15 +264,12 @@ async fn r_a_late_stop_answer_after_cancel_is_ignored() {
     recorder.cancel().await.unwrap();
     assert_eq!(recorder.state(), RecordingState::Idle);
     assert_eq!(fake.cancels(), 1);
-    // The cancelled stop resolves once, as a cancel, without the recording's output.
     let error = call.as_mut().await.unwrap_err();
     assert_eq!(error.kind(), ErrorKind::Cancelled);
 
-    // The system's late answer arrives for a generation the gate no longer holds.
     assert!(fake.finish_stop(Ok(StoppedRecording::default())));
     assert_eq!(recorder.state(), RecordingState::Idle);
 
-    // Nothing of the dropped answer disturbed the gate: a new recording runs.
     recorder
         .start(&RecordConfig::default(), sink())
         .await
@@ -306,7 +291,6 @@ async fn r_a_backend_error_keeps_its_code_and_status() {
     assert_eq!(error.status(), Some(42));
     assert_eq!(fake.starts(), 0);
 
-    // The failed start freed the gate: the next one records.
     recorder
         .start(&RecordConfig::default(), sink())
         .await
@@ -332,7 +316,6 @@ fn r_each_encoder_has_the_name_tsx_uses() {
     for (encoder, name) in ALL_ENCODERS {
         assert_eq!(encoder.name(), name);
     }
-    // The names are unique, so the TSX side can map both ways.
     let mut names: Vec<&str> = ALL_ENCODERS.iter().map(|(_, name)| *name).collect();
     names.sort_unstable();
     names.dedup();

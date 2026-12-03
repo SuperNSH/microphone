@@ -6,7 +6,6 @@ test("availability checks at start and refreshes on demand", async () => {
   expect(app.texts()).toContain("reads 1");
   await app.press("id:refresh");
   await app.waitFor("text:reads 2");
-  // The answer did not change, so the binding that shows it did not run again.
   expect(app.texts()).toContain("availability granted device true runs 2");
   await app.setLifecycle("background");
   await app.setLifecycle("active");

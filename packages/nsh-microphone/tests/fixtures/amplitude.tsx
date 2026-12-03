@@ -8,7 +8,6 @@ const level = signal("level none");
 const heard = signal(0);
 let heardCount = 0;
 
-// The listener runs on setInterval, which the test's manual clock drives.
 const stopListening = recorder.onAmplitudeChanged(100, (amplitude) => {
   heardCount += 1;
   heard.set(heardCount);

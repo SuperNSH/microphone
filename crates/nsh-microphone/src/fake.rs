@@ -1,5 +1,3 @@
-//! A backend with scripted answers. Tests use it, and so can an app that runs without a microphone.
-
 use std::{
     future::ready,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
@@ -16,10 +14,6 @@ use crate::{
     },
 };
 
-/// A backend whose answers the test sets, and whose stop the test holds and finishes.
-///
-/// Like a platform, a cancel does not finish a held stop: the test answers it, as the system
-/// would. Clones share one state.
 #[derive(Clone)]
 pub struct FakeBackend {
     state: Arc<Mutex<FakeState>>,
@@ -54,14 +48,12 @@ struct FakeState {
 }
 
 impl Default for FakeBackend {
-    /// A device with a microphone, permission granted and every encoder supported.
     fn default() -> Self {
         Self::new()
     }
 }
 
 impl FakeBackend {
-    /// A device with permission granted, one microphone, and every encoder supported.
     pub fn new() -> Self {
         Self {
             state: Arc::new(Mutex::new(FakeState {
@@ -101,73 +93,58 @@ impl FakeBackend {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Sets what `check_permissions` answers.
     pub fn set_check_permissions(&self, answer: Result<PermissionState, RecorderError>) {
         self.lock().check_answer = answer;
     }
 
-    /// Sets what `request_permissions` answers.
     pub fn set_request_permissions(&self, answer: Result<PermissionState, RecorderError>) {
         self.lock().request_answer = answer;
     }
 
-    /// Sets what `list_input_devices` answers.
     pub fn set_devices(&self, answer: Result<Vec<InputDevice>, RecorderError>) {
         self.lock().devices = answer;
     }
 
-    /// Sets what `is_encoder_supported` answers.
     pub fn set_encoder_supported(&self, answer: Result<bool, RecorderError>) {
         self.lock().encoder_supported = answer;
     }
 
-    /// Makes the next start fail with `error`, as a platform does when it cannot record.
     pub fn fail_next_start(&self, error: RecorderError) {
         self.lock().next_start_error = Some(error);
     }
 
-    /// Makes the next pause fail with `error`.
     pub fn fail_next_pause(&self, error: RecorderError) {
         self.lock().next_pause_error = Some(error);
     }
 
-    /// Makes the next resume fail with `error`.
     pub fn fail_next_resume(&self, error: RecorderError) {
         self.lock().next_resume_error = Some(error);
     }
 
-    /// Sets the loudness `amplitude` answers while a recording runs.
     pub fn set_amplitude(&self, amplitude: Amplitude) {
         self.lock().amplitude = amplitude;
     }
 
-    /// Makes the next amplitude fail with `error`.
     pub fn fail_next_amplitude(&self, error: RecorderError) {
         self.lock().next_amplitude_error = Some(error);
     }
 
-    /// Makes the next stop fail with `error`, as a platform does when it cannot flush the file.
     pub fn fail_next_stop(&self, error: RecorderError) {
         self.lock().next_stop_error = Some(error);
     }
 
-    /// Makes the next cancel fail with `error`.
     pub fn fail_next_cancel(&self, error: RecorderError) {
         self.lock().next_cancel_error = Some(error);
     }
 
-    /// Makes the next dispose fail with `error`.
     pub fn fail_next_dispose(&self, error: RecorderError) {
         self.lock().next_dispose_error = Some(error);
     }
 
-    /// Makes the next stop wait for `finish_stop`, as a platform does while it flushes.
     pub fn hold_stop(&self) {
         self.lock().hold_armed = true;
     }
 
-    /// Answers the held stop. Returns `false` when nothing waits; a cancelled caller still
-    /// consumes the answer.
     pub fn finish_stop(&self, answer: Result<StoppedRecording, RecorderError>) -> bool {
         match self.lock().held.take() {
             Some(sender) => {
@@ -178,8 +155,6 @@ impl FakeBackend {
         }
     }
 
-    /// Delivers a chunk to the sink while the recording runs. A paused or stopped recording drops
-    /// it and answers `false`.
     pub fn push_chunk(&self, chunk: AudioChunk) -> bool {
         let sink = {
             let mut state = self.lock();
@@ -190,7 +165,6 @@ impl FakeBackend {
             state.sink.clone()
         };
         match sink {
-            // The sink runs outside the lock: it may read the fake back.
             Some(sink) => {
                 sink(chunk);
                 true
@@ -199,47 +173,38 @@ impl FakeBackend {
         }
     }
 
-    /// Whether a recording is running.
     pub fn recording(&self) -> bool {
         self.lock().recording
     }
 
-    /// The config of the last start the backend saw, failed starts included.
     pub fn last_config(&self) -> Option<RecordConfig> {
         self.lock().last_config.clone()
     }
 
-    /// How many starts succeeded.
     pub fn starts(&self) -> usize {
         self.lock().starts
     }
 
-    /// How many pauses succeeded.
     pub fn pauses(&self) -> usize {
         self.lock().pauses
     }
 
-    /// How many resumes succeeded.
     pub fn resumes(&self) -> usize {
         self.lock().resumes
     }
 
-    /// How many stops were asked of the backend.
     pub fn stops(&self) -> usize {
         self.lock().stops
     }
 
-    /// How many cancels were asked of the backend.
     pub fn cancels(&self) -> usize {
         self.lock().cancels
     }
 
-    /// How many disposes were asked of the backend.
     pub fn disposals(&self) -> usize {
         self.lock().disposals
     }
 
-    /// How many chunks reached the sink.
     pub fn chunks(&self) -> usize {
         self.lock().chunks
     }
@@ -324,7 +289,6 @@ impl Backend for FakeBackend {
             state.hold_armed = false;
             let (sender, receiver) = oneshot::channel();
             state.held = Some(sender);
-            // A dropped sender counts as a cancel: the held stop must still settle once.
             return Box::pin(async move {
                 receiver
                     .await

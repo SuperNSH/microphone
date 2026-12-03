@@ -1,5 +1,3 @@
-//! `Recorder::on_state_changed`: each change of state is heard once, in order, and only while subscribed.
-
 use std::sync::{Arc, Mutex, PoisonError};
 
 use nsh_microphone::{
@@ -7,14 +5,12 @@ use nsh_microphone::{
     RecordingState, Subscription,
 };
 
-/// A sink that drops every chunk: these tests watch the states, not the audio.
 fn sink() -> ChunkSink {
     Arc::new(|_: AudioChunk| {})
 }
 
 type Heard = Arc<Mutex<Vec<RecordingState>>>;
 
-/// Listens to `recorder` and collects every state it is told about.
 fn listen(recorder: &Recorder) -> (Heard, Subscription) {
     let heard: Heard = Arc::new(Mutex::new(Vec::new()));
     let collector = Arc::clone(&heard);
@@ -41,7 +37,6 @@ async fn r_state_listener_hears_each_change_once_in_order() {
         .await
         .unwrap();
     recorder.pause().unwrap();
-    // A refused pause changes nothing, so it announces nothing.
     assert_eq!(
         recorder.pause().unwrap_err().kind(),
         ErrorKind::InvalidState
@@ -148,7 +143,6 @@ async fn r_a_listener_may_read_the_recorder_back() {
     let seen: Heard = Arc::new(Mutex::new(Vec::new()));
     let (reader, collector) = (recorder.clone(), Arc::clone(&seen));
     let _subscription = recorder.on_state_changed(move |_| {
-        // The listener runs outside the gate's lock, so this read cannot deadlock.
         collector
             .lock()
             .unwrap_or_else(PoisonError::into_inner)

@@ -1,12 +1,9 @@
-//! The `Recorder` state machine on `FakeBackend`: one recording at a time, one answer per call, one shared gate.
-
 use std::sync::Arc;
 
 use nsh_microphone::{
     AudioChunk, ChunkSink, ErrorKind, FakeBackend, RecordConfig, Recorder, RecordingState,
 };
 
-/// A sink that drops every chunk: these tests watch the calls, not the audio.
 fn sink() -> ChunkSink {
     Arc::new(|_: AudioChunk| {})
 }
@@ -143,7 +140,6 @@ async fn r_clones_share_one_gate() {
     assert_eq!(refused.kind(), ErrorKind::InProgress);
     assert_eq!(fake.starts(), 1);
 
-    // One shared state machine: what one clone pauses, the other resumes.
     recorder.pause().unwrap();
     assert!(twin.is_paused());
     twin.resume().unwrap();
@@ -167,13 +163,11 @@ async fn r_dispose_while_recording_stops_and_later_calls_report_not_available() 
 
     recorder.dispose().await.unwrap();
     assert!(!fake.recording());
-    // A dispose while recording cancels: no stop answer, one backend dispose.
     assert_eq!(fake.cancels(), 1);
     assert_eq!(fake.stops(), 0);
     assert_eq!(fake.disposals(), 1);
     assert_eq!(recorder.state(), RecordingState::Idle);
 
-    // Every later call on the handle answers NotAvailable, dispose included.
     assert_eq!(
         recorder.pause().unwrap_err().code(),
         "ERR_MICROPHONE_NOT_AVAILABLE"

@@ -1,7 +1,3 @@
-//! `Recorder::on_amplitude_changed` on `Headless` with a manual clock: the level is read every
-//! interval while a recording runs, stays quiet while none does, and ends with its subscription.
-
-// nsh-testing exports `Headless` only off wasm32, so this test cannot exist there.
 #![cfg(not(target_arch = "wasm32"))]
 
 use std::{
@@ -17,7 +13,6 @@ use nsh_engine::{Clock, EngineConfig, Root};
 use nsh_microphone::{Amplitude, AudioChunk, ChunkSink, FakeBackend, RecordConfig, Recorder};
 use nsh_testing::Headless;
 
-/// How many levels the listener was told about.
 static HEARD: AtomicUsize = AtomicUsize::new(0);
 static FAKE: OnceLock<FakeBackend> = OnceLock::new();
 static RECORDER: OnceLock<Recorder> = OnceLock::new();
@@ -32,7 +27,6 @@ fn recorder() -> Recorder {
         .clone()
 }
 
-/// The probe: the last level heard, as text.
 #[component]
 pub fn Probe() -> impl IntoElement {
     let level = signal("no level".to_owned());
@@ -44,7 +38,6 @@ pub fn Probe() -> impl IntoElement {
                 amplitude.average, amplitude.peak
             ));
         });
-    // The subscription goes with the component, as its task does.
     cleanup(move || drop(subscription));
     text(move || level.get())
 }
@@ -57,7 +50,6 @@ fn start() -> Result<Headless, String> {
     Headless::start(config).map_err(|e| format!("the engine did not start: {e}"))
 }
 
-/// Runs one call of the recorder to its end; the fake answers at once.
 fn block_on<T>(future: impl std::future::Future<Output = T>) -> Result<T, String> {
     tokio::runtime::Builder::new_current_thread()
         .build()
@@ -75,7 +67,6 @@ fn r_amplitude_is_heard_every_interval_while_a_recording_runs() -> Result<(), St
     });
     let mut app = start()?;
 
-    // Idle: the reads fail with an invalid state and say nothing.
     app.run_for(Duration::from_millis(350))?;
     assert_eq!(
         HEARD.load(SeqCst),
@@ -94,7 +85,6 @@ fn r_amplitude_is_heard_every_interval_while_a_recording_runs() -> Result<(), St
         "one read per 100 ms for 350 ms, heard {while_recording}"
     );
 
-    // A paused recording still has a level.
     recorder.pause().map_err(|e| e.to_string())?;
     fake.set_amplitude(Amplitude {
         average: 0.25,
@@ -103,7 +93,6 @@ fn r_amplitude_is_heard_every_interval_while_a_recording_runs() -> Result<(), St
     app.run_for(Duration::from_millis(250))?;
     app.wait_for("level 0.25 0.50")?;
 
-    // A stopped recording is quiet again.
     block_on(recorder.stop())?.map_err(|e| e.to_string())?;
     let at_stop = HEARD.load(SeqCst);
     app.run_for(Duration::from_millis(500))?;
