@@ -1,32 +1,18 @@
-//! The errors a recording call reports. Each has a stable code; a message says what to do.
-
 use std::fmt;
 
-/// What went wrong, as a stable code; see [`RecorderError::code`].
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ErrorKind {
-    /// No recording here: no microphone, a target with no backend, or a disposed handle.
     NotAvailable,
-    /// Recording was refused; the user or the system said no.
     PermissionDenied,
-    /// The operation was cancelled.
     Cancelled,
-    /// A recording already runs; one runs at a time.
     InProgress,
-    /// The recorder's state does not allow the call.
     InvalidState,
-    /// An argument is empty or out of range.
     InvalidArgument,
-    /// The platform cannot encode or write this format.
     FormatNotSupported,
-    /// The platform's audio service failed; `status` holds its own code where it gives one.
     Backend,
 }
 
-/// A failed recording call or availability query.
-///
-/// `Display` prints the message. Neither field holds reason text or any user data.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{}", .kind.message())]
 pub struct RecorderError {
@@ -35,36 +21,30 @@ pub struct RecorderError {
 }
 
 impl RecorderError {
-    /// An error of `kind`, with no platform status.
     pub fn new(kind: ErrorKind) -> Self {
         Self { kind, status: None }
     }
 
-    /// The same error, carrying the platform's own status code.
     #[must_use]
     pub fn with_status(mut self, status: i64) -> Self {
         self.status = Some(status);
         self
     }
 
-    /// What went wrong.
     pub fn kind(&self) -> ErrorKind {
         self.kind
     }
 
-    /// The platform's status code, when the platform gave one.
     pub fn status(&self) -> Option<i64> {
         self.status
     }
 
-    /// The stable code, such as `ERR_MICROPHONE_CANCELLED`. Apps match on this.
     pub fn code(&self) -> &'static str {
         self.kind.code()
     }
 }
 
 impl ErrorKind {
-    /// The stable code of this kind.
     pub fn code(self) -> &'static str {
         match self {
             ErrorKind::NotAvailable => "ERR_MICROPHONE_NOT_AVAILABLE",
@@ -78,7 +58,6 @@ impl ErrorKind {
         }
     }
 
-    /// What to do about it, in one sentence.
     pub fn message(self) -> &'static str {
         match self {
             ErrorKind::NotAvailable => "Microphone recording is not available on this device.",

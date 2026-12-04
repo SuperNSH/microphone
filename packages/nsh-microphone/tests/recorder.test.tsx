@@ -1,7 +1,6 @@
 import { expect, test } from "nsh/test";
 import { Recorder, memoryBackend } from "../src";
 
-/** Lets a held stop's answer travel from the backend to the recorder's gate. */
 async function delivered(): Promise<void> {
   for (let turn = 0; turn < 4; turn += 1) await Promise.resolve();
 }
@@ -67,7 +66,6 @@ test("stop resolves once; a second stop rejects ERR_MICROPHONE_INVALID_STATE", a
   await delivered();
   expect(recorder.state()).toBe("idle");
   expect(await stopping).toEqual({ path: "held.m4a", durationMs: 7 });
-  // Nothing is held anymore, so the recorder's answer cannot arrive a second time.
   expect(backend.finishStop({ path: "again.m4a", durationMs: 9 })).toBe(false);
   await expect(recorder.stop()).rejects.toMatchObject({ code: "ERR_MICROPHONE_INVALID_STATE" });
   expect(backend.stops()).toBe(1);
@@ -88,7 +86,6 @@ test("amplitude when idle rejects ERR_MICROPHONE_INVALID_STATE", async () => {
 test("clones share one gate", async () => {
   const backend = memoryBackend();
   const recorder = new Recorder({ backend });
-  // The TS twin of a Rust clone is another binding to the same handle: one gate behind both.
   const twin = recorder;
   await twin.start({});
   expect(recorder.isRecording()).toBe(true);
@@ -123,7 +120,6 @@ test("onStateChanged hears each change once, in order, and not after it stops", 
   const stopListening = recorder.onStateChanged((state) => heard.push(state));
   await recorder.start({});
   await recorder.pause();
-  // A refused pause changes nothing, so it announces nothing.
   await expect(recorder.pause()).rejects.toMatchObject({ code: "ERR_MICROPHONE_INVALID_STATE" });
   await recorder.resume();
   await recorder.stop();

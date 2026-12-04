@@ -51,7 +51,6 @@ test("zero bit rate on a compressed encoder rejects ERR_MICROPHONE_INVALID_ARGUM
   await expect(recorder.start({ bitRate: 0, encoder: "opus" })).rejects.toMatchObject({
     code: "ERR_MICROPHONE_INVALID_ARGUMENT",
   });
-  // PCM encoders carry their rate in the samples, so a zero bit rate is allowed on them.
   for (const encoder of ["wav", "pcm16bits"] as const) {
     await recorder.start({ bitRate: 0, encoder });
     expect(backend.lastConfig()?.encoder).toBe(encoder);
@@ -73,7 +72,6 @@ test("an unsupported encoder rejects ERR_MICROPHONE_FORMAT_NOT_SUPPORTED", async
 test("undetermined permission is requested once, then start proceeds", async () => {
   const memory = memoryBackend({ permission: "undetermined" });
   let requests = 0;
-  // The memory backend has no ask counter, so the wrapper counts the requests itself.
   const backend: RecorderBackend = {
     ...memory,
     requestPermissions: async () => {
@@ -163,7 +161,6 @@ test("a late stop answer after cancel is ignored", async () => {
   const stopping = recorder.stop();
   await recorder.cancel();
   await expect(stopping).rejects.toMatchObject({ code: "ERR_MICROPHONE_CANCELLED" });
-  // The cancel already ended the session, so the held answer has nothing left to settle.
   expect(backend.finishStop({ path: "late.m4a", durationMs: 99 })).toBe(false);
   expect(recorder.state()).toBe("idle");
   await recorder.start({});
@@ -182,10 +179,8 @@ test("a backend error keeps its code", async () => {
   const stopping = recorder.stop();
   expect(backend.finishStop("ERR_MICROPHONE_BACKEND")).toBe(true);
   await expect(stopping).rejects.toMatchObject({ code: "ERR_MICROPHONE_BACKEND" });
-  // A failed stop leaves the recording running, so a cancel ends it.
   expect(recorder.isRecording()).toBe(true);
   await recorder.cancel();
-  // starts() counts the starts that took; the one that failed with its code never counted.
   expect(backend.starts()).toBe(1);
 });
 

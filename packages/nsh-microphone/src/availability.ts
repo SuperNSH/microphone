@@ -3,33 +3,25 @@ import { asRecorderError, type RecorderError } from "./errors";
 import type { PermissionState } from "./options";
 import { Recorder } from "./recorder";
 
-/** What the device can do for recording right now. */
 export interface Availability {
   permission: PermissionState;
   hasInputDevice: boolean;
 }
 
-/** Where the availability read stands. */
 export type AvailabilityState =
   | { status: "checking" }
   | { status: "ready"; availability: Availability }
   | { status: "failed"; error: RecorderError };
 
-/** A reactive read of `Availability`. It checks at start, and again on each return to the foreground. */
 export interface MicrophoneAvailability {
   state(): AvailabilityState;
   refresh(): void;
 }
 
 export interface UseMicrophoneAvailabilityOptions {
-  /** The recorder to ask. Defaults to the Rust crate's. */
   recorder?: Recorder;
 }
 
-/**
- * Reads what the device can do, as a reactive value. A binding on `state()` runs again only when
- * the answer changes. The read ends when the component goes.
- */
 export function useMicrophoneAvailability(
   options: UseMicrophoneAvailabilityOptions = {},
 ): MicrophoneAvailability {
@@ -47,7 +39,6 @@ export function useMicrophoneAvailability(
   };
 
   const check = () => {
-    // The handle can outlive its component, and a read then has no owner to land in.
     if (gone) return;
     const attempt = ++latest;
     readAll(recorder).then(

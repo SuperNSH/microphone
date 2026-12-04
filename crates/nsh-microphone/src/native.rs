@@ -1,6 +1,3 @@
-//! The recorder as TSX sees it: `NativeRecorder`, a class whose async members reject with a
-//! `code` on failure. Results are plain values; the gate and the platform stay on the Rust side.
-
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use nsh_core::prelude::*;
@@ -13,63 +10,42 @@ use crate::{
     recorder::Recorder,
 };
 
-/// The options of one recording, from TSX. Unset fields keep `RecordConfig::default()`'s.
 #[derive(JsObject, Clone, Debug, Default)]
 pub struct NativeRecordConfig {
-    /// Samples per second; the default is 44_100.
     pub sample_rate: Option<u32>,
-    /// One or two; the default is one.
     pub channels: Option<u16>,
-    /// Target bits per second; the default is 128_000.
     pub bit_rate: Option<u32>,
-    /// The encoder, as TSX names it (`"aacLc"`); the default is `"aacLc"`.
     pub encoder: Option<String>,
-    /// The file to write. Absent means a stream output: chunks reach the `onChunk` listener.
     pub path: Option<String>,
 }
 
-/// One microphone `listInputDevices` reports.
 #[derive(JsObject, Clone, Debug)]
 pub struct NativeInputDevice {
-    /// The platform's identifier, opaque to the app.
     pub id: String,
-    /// A human-readable name, when the platform gives one.
     pub label: Option<String>,
 }
 
-/// The loudness of the running recording, normalized to `0.0..=1.0`.
 #[derive(JsObject, Clone, Debug)]
 pub struct NativeAmplitude {
-    /// The recent average level.
     pub average: f32,
-    /// The recent peak level.
     pub peak: f32,
 }
 
-/// One buffer of a stream recording.
 #[derive(JsObject, Clone, Debug)]
 pub struct NativeAudioChunk {
-    /// The interleaved 16-bit samples.
     pub data: Vec<i16>,
-    /// The sample rate this buffer was captured at.
     pub sample_rate: u32,
-    /// How many interleaved channels this buffer carries.
     pub channels: u16,
 }
 
-/// What a stopped recording left behind.
 #[derive(JsObject, Clone, Debug)]
 pub struct NativeStoppedRecording {
-    /// The file written, for a file output.
     pub path: Option<String>,
-    /// How long the recording ran, when the platform measured it.
     pub duration_ms: Option<u64>,
 }
 
-/// Where a handle's stream chunks go: the channel `on_chunk` opened, or nowhere.
 type ChunkSlot = Arc<Mutex<Option<mpsc::UnboundedSender<AudioChunk>>>>;
 
-/// A recording handle. Create one and keep it; every handle shares the platform's recording gate.
 #[class]
 pub struct NativeRecorder {
     recorder: Recorder,
@@ -78,7 +54,6 @@ pub struct NativeRecorder {
 
 #[class]
 impl NativeRecorder {
-    /// The platform's recorder.
     pub fn new() -> NativeRecorder {
         NativeRecorder {
             recorder: Recorder::new(),
@@ -86,21 +61,18 @@ impl NativeRecorder {
         }
     }
 
-    /// Whether recording is allowed: `"granted"`, `"denied"` or `"undetermined"`.
     pub async fn check_permissions(this: Instance<Self>) -> Result<String, JsError> {
         let recorder = this.with(|native| native.recorder.clone());
         let permission = recorder.check_permissions().await.map_err(into_js)?;
         Ok(permission.name().to_owned())
     }
 
-    /// Asks for recording to be allowed, prompting when the platform shows a prompt.
     pub async fn request_permissions(this: Instance<Self>) -> Result<String, JsError> {
         let recorder = this.with(|native| native.recorder.clone());
         let permission = recorder.request_permissions().await.map_err(into_js)?;
         Ok(permission.name().to_owned())
     }
 
-    /// The microphones the app could record from.
     pub async fn list_input_devices(
         this: Instance<Self>,
     ) -> Result<Vec<NativeInputDevice>, JsError> {
@@ -115,7 +87,6 @@ impl NativeRecorder {
             .collect())
     }
 
-    /// Whether the platform can write `encoder`, named as TSX names it (`"aacLc"`, `"wav"`, ...).
     pub async fn is_encoder_supported(
         this: Instance<Self>,
         encoder: String,
@@ -130,8 +101,6 @@ impl NativeRecorder {
             .map_err(into_js)
     }
 
-    /// Starts one recording: to `config.path`'s file, or, without a path, as a stream whose
-    /// chunks reach the listener `onChunk` set (a stream with no listener drops them).
     pub async fn start(
         this: Instance<Self>,
         config: Option<NativeRecordConfig>,
@@ -145,9 +114,6 @@ impl NativeRecorder {
             .map_err(into_js)
     }
 
-    /// Calls `listener` with each chunk of the stream recordings this handle starts, replacing
-    /// any earlier listener of the handle. The returned function ends it, and so does the end of
-    /// what called it (a component).
     pub fn on_chunk(
         &self,
         #[args(chunk)] listener: Callback<NativeAudioChunk>,
@@ -156,7 +122,6 @@ impl NativeRecorder {
         let (sender, mut receiver) = mpsc::unbounded_channel();
         let mine = sender.clone();
         *lock(&self.chunks) = Some(sender);
-        // The sink is Send and fires from the platform's thread; the callback runs on the engine.
         cx.start(async move {
             while let Some(chunk) = receiver.recv().await {
                 listener.post(to_native_chunk(chunk));
@@ -166,17 +131,14 @@ impl NativeRecorder {
         Stop::new(move || clear_chunks(&chunks, &mine))
     }
 
-    /// Pauses the running recording; any other state answers `ERR_MICROPHONE_INVALID_STATE`.
     pub fn pause(&self) -> Result<(), JsError> {
         self.recorder.pause().map_err(into_js)
     }
 
-    /// Resumes a paused recording; any other state answers `ERR_MICROPHONE_INVALID_STATE`.
     pub fn resume(&self) -> Result<(), JsError> {
         self.recorder.resume().map_err(into_js)
     }
 
-    /// The loudness of the running or paused recording.
     pub async fn amplitude(this: Instance<Self>) -> Result<NativeAmplitude, JsError> {
         let recorder = this.with(|native| native.recorder.clone());
         let amplitude = recorder.amplitude().await.map_err(into_js)?;
@@ -186,7 +148,6 @@ impl NativeRecorder {
         })
     }
 
-    /// Stops the recording and resolves with what it left behind.
     pub async fn stop(this: Instance<Self>) -> Result<NativeStoppedRecording, JsError> {
         let recorder = this.with(|native| native.recorder.clone());
         let stopped = recorder.stop().await.map_err(into_js)?;
@@ -196,14 +157,11 @@ impl NativeRecorder {
         })
     }
 
-    /// Ends the recording and discards its output.
     pub async fn cancel(this: Instance<Self>) -> Result<(), JsError> {
         let recorder = this.with(|native| native.recorder.clone());
         recorder.cancel().await.map_err(into_js)
     }
 
-    /// Ends the handle: cancels a running recording first; later calls answer
-    /// `ERR_MICROPHONE_NOT_AVAILABLE`. Named `release`: the class's own `dispose` only frees the value.
     pub async fn release(this: Instance<Self>) -> Result<(), JsError> {
         let recorder = this.with(|native| native.recorder.clone());
         recorder.dispose().await.map_err(into_js)
@@ -220,19 +178,14 @@ fn lock(chunks: &ChunkSlot) -> MutexGuard<'_, Option<mpsc::UnboundedSender<Audio
     chunks.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// The sink a stream start hands the recorder: each chunk goes to the handle's listener, or is
-/// dropped when it has none.
 fn chunk_sink(chunks: ChunkSlot) -> ChunkSink {
     Arc::new(move |chunk| {
         if let Some(sender) = lock(&chunks).as_ref() {
-            // A closed channel means the listener ended; its chunks have nowhere to go.
             let _ = sender.send(chunk);
         }
     })
 }
 
-/// Ends the listener whose channel `mine` is. A listener set since replaced this one, and its
-/// channel stays.
 fn clear_chunks(chunks: &ChunkSlot, mine: &mpsc::UnboundedSender<AudioChunk>) {
     let mut slot = lock(chunks);
     if slot
@@ -251,7 +204,6 @@ fn to_native_chunk(chunk: AudioChunk) -> NativeAudioChunk {
     }
 }
 
-/// The error a rejection carries: its message, and the `code` apps match on.
 fn into_js(error: RecorderError) -> JsError {
     JsError::Error(error.kind().message().to_owned()).with_code(error.code())
 }
@@ -260,7 +212,6 @@ fn invalid(message: &str) -> JsError {
     JsError::Error(message.to_owned()).with_code(ErrorKind::InvalidArgument.code())
 }
 
-/// Every encoder the crate knows; the table `encoder_from_name` reads.
 const ENCODERS: [Encoder; 10] = [
     Encoder::AacLc,
     Encoder::AacEld,
@@ -274,13 +225,10 @@ const ENCODERS: [Encoder; 10] = [
     Encoder::Wav,
 ];
 
-/// The encoder a TSX name stands for; `None` when the name is not one of `Encoder::name`'s.
 fn encoder_from_name(name: &str) -> Option<Encoder> {
     ENCODERS.into_iter().find(|encoder| encoder.name() == name)
 }
 
-/// Turns the TSX config into the crate's. Unset fields keep `RecordConfig::default()`'s; a
-/// missing `path` means a stream output.
 fn to_record_config(config: NativeRecordConfig) -> Result<RecordConfig, JsError> {
     let defaults = RecordConfig::default();
     let encoder = match config.encoder.as_deref() {
@@ -353,7 +301,6 @@ mod tests {
     fn the_sink_hands_chunks_to_the_listener_in_order_and_drops_them_without_one() {
         let chunks = ChunkSlot::default();
         let sink = chunk_sink(Arc::clone(&chunks));
-        // No listener yet: the chunk is dropped, not queued for a later one.
         sink(chunk(0));
 
         let (sender, mut receiver) = mpsc::unbounded_channel();

@@ -1,5 +1,3 @@
-//! A target with no recording backend: nothing is available, and no recording starts.
-
 use std::future::ready;
 
 use crate::{
@@ -10,7 +8,6 @@ use crate::{
 
 pub(crate) struct NativeBackend;
 
-/// Every call answers `NotAvailable`: this target has no microphone service to ask.
 fn unavailable<T>() -> BackendFuture<'static, Result<T, RecorderError>> {
     Box::pin(ready(Err(RecorderError::new(ErrorKind::NotAvailable))))
 }

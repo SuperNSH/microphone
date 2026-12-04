@@ -2,29 +2,18 @@ import type { ChunkSink, RecorderBackend } from "./backend";
 import { recorderError, type RecorderErrorCode } from "./errors";
 import type { Amplitude, AudioChunk, Encoder, InputDevice, PermissionState, RecordConfig, StoppedRecording } from "./options";
 
-/** The answers a memory backend gives. Each call answers what the config says. */
 export interface MemoryRecorderConfig {
-  /** What `checkPermissions` answers. Defaults to granted. */
   permission?: PermissionState;
-  /** What `listInputDevices` answers. Defaults to one built-in microphone. */
   devices?: InputDevice[];
-  /** What `isEncoderSupported` answers. Defaults to true. */
   encoderSupported?: boolean;
 }
 
-/** A backend the test drives: it finishes stops, feeds chunks and counts what was asked. */
 export interface MemoryRecorder extends RecorderBackend {
-  /** Changes what `checkPermissions` answers. */
   setPermission(state: PermissionState): void;
-  /** Makes the next `start` reject with this code, once. */
   failNextStart(code: RecorderErrorCode): void;
-  /** Makes the next `stop` wait for `finishStop`. */
   holdStop(): void;
-  /** Answers the held stop: its recording, or a code to reject with. False when nothing is held. */
   finishStop(result: StoppedRecording | RecorderErrorCode): boolean;
-  /** Sets the loudness `amplitude` answers. Defaults to silence. */
   setAmplitude(level: Amplitude): void;
-  /** Delivers the chunk while a recording runs; paused recordings drop it. Says which happened. */
   pushChunk(chunk: AudioChunk): boolean;
   recording(): boolean;
   lastConfig(): RecordConfig | undefined;
@@ -37,7 +26,6 @@ export interface MemoryRecorder extends RecorderBackend {
   chunks(): number;
 }
 
-/** A memory backend, for tests and for apps that run without a microphone. */
 export function memoryBackend(config: MemoryRecorderConfig = {}): MemoryRecorder {
   let permission = config.permission ?? "granted";
   let devices: InputDevice[] = config.devices ?? [{ id: "built-in-mic", label: "Built-in microphone" }];
@@ -67,7 +55,6 @@ export function memoryBackend(config: MemoryRecorderConfig = {}): MemoryRecorder
 
   return {
     checkPermissions: async () => permission,
-    // The memory prompt grants; a test that needs a refusal overrides this method.
     requestPermissions: async () => "granted",
     listInputDevices: async () => [...devices],
     isEncoderSupported: async (_encoder: Encoder) => encoderSupported,

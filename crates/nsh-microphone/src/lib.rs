@@ -1,6 +1,3 @@
-//! Recording to file or stream for Native Shell apps: voice notes and level meters. Not
-//! speech-to-text. Each call resolves exactly once: success, a coded failure, or a cancel.
-
 mod availability;
 mod backend;
 mod error;
@@ -26,7 +23,6 @@ pub use options::{
 };
 pub use recorder::{Recorder, RecordingState, Subscription};
 
-/// The crate's UI set: what TSX imports from `nsh-microphone/native`.
 #[native_module("nsh-microphone/native")]
 fn native(registry: &mut Registry) {
     registry.class::<NativeRecorder>();

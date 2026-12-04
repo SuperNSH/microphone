@@ -1,7 +1,6 @@
 import { expect, test } from "nsh/test";
 import { asRecorderError, recorderError, type RecorderErrorCode } from "../src";
 
-/** The wording apps see. The same strings as the Rust crate's ErrorKind messages. */
 const MESSAGES: Record<RecorderErrorCode, string> = {
   ERR_MICROPHONE_NOT_AVAILABLE: "Microphone recording is not available on this device.",
   ERR_MICROPHONE_PERMISSION_DENIED: "Recording was refused. Allow microphone access in the system settings.",

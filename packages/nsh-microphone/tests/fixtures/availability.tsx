@@ -9,13 +9,10 @@ import {
   type RecorderBackend,
 } from "../../src";
 
-/** How many times the permission was read. A signal, so the screen shows it. */
 const reads = signal(0);
-// Counted outside the signal: reading it in the check would subscribe the check's effect to it.
 let readCount = 0;
 let failNextCheck = false;
 const memory = memoryBackend();
-// The memory backend has no read hook, so the counter and the scripted failure live in a wrapper.
 const backend: RecorderBackend = {
   ...memory,
   checkPermissions: async () => {
@@ -29,7 +26,6 @@ const backend: RecorderBackend = {
   },
 };
 const recorder = new Recorder({ backend });
-// The handle escapes its component on purpose: a button outside the read refreshes it.
 let handle: MicrophoneAvailability | null = null;
 
 function describe(state: AvailabilityState): string {
@@ -42,7 +38,6 @@ function Reader() {
   const availability = useMicrophoneAvailability({ recorder });
   handle = availability;
   let runs = 0;
-  // The line counts its own runs, so a test sees whether a read ran the binding again.
   const line = () => {
     runs += 1;
     return `${describe(availability.state())} runs ${runs}`;

@@ -1,7 +1,3 @@
-//! Windows: cpal's WASAPI host captures at the device's own rate and channels and this layer
-//! resamples to the configured ones. WASAPI has no runtime consent call, so permissions answer
-//! granted; Windows' privacy settings can still deny a start, which the mapped cpal error says.
-
 use std::{
     future::ready,
     sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError},
@@ -25,8 +21,6 @@ use crate::{
 
 pub(crate) struct NativeBackend;
 
-/// Linear rate conversion over interleaved frames: `step` is source frames per output frame and
-/// `frac` the spot inside the current interval; both carry across buffers so seams interpolate.
 struct Resampler {
     step: f64,
     frac: f64,
@@ -35,7 +29,6 @@ struct Resampler {
 
 impl Resampler {
     fn new(hw_rate: f64, rate: u32) -> Self {
-        // A zero rate (never allowed by the recorder) falls back to passthrough, not a division.
         let step = if hw_rate > 0.0 && rate > 0 {
             hw_rate / f64::from(rate)
         } else {
@@ -49,8 +42,6 @@ impl Resampler {
     }
 }
 
-/// Mixes or splits one interleaved hardware frame to `channels` configured channels; wider
-/// layouts collapse to their average.
 fn remap_frame(hw: &[f32], out: &mut Vec<f32>, channels: usize) {
     match (hw.len(), channels) {
         (1, 1) => out.push(hw[0]),
@@ -68,7 +59,6 @@ fn remap_frame(hw: &[f32], out: &mut Vec<f32>, channels: usize) {
     }
 }
 
-/// What the stream callback writes and the API reads: samples, meters, the drop flags.
 struct TapData {
     sink: ChunkSink,
     file: bool,
@@ -104,7 +94,6 @@ impl TapData {
         }
     }
 
-    /// Converts one hardware frame to configured-rate output samples, meters included.
     fn push_frame(&mut self, hw_frame: &[f32], out: &mut Vec<i16>) {
         let channels = usize::from(self.channels.max(1));
         self.frame.clear();
@@ -128,8 +117,6 @@ impl TapData {
     }
 }
 
-/// A cpal failure as one of our codes. cpal 0.18 carries its reason as message text, which
-/// `RecorderError` cannot hold, so the kind mapping is what survives.
 fn map_cpal_error(error: CpalError) -> RecorderError {
     match error.kind() {
         CpalErrorKind::DeviceNotAvailable => RecorderError::new(ErrorKind::NotAvailable),
@@ -140,18 +127,14 @@ fn map_cpal_error(error: CpalError) -> RecorderError {
     }
 }
 
-/// Reads one stream buffer into the shared tap state; the sink runs after the lock is gone so a
-/// callback that re-enters the recorder cannot deadlock the audio thread.
 fn deliver(data: &[f32], tap: &Mutex<TapData>) {
     let (sink, chunk) = {
         let mut state = tap.lock().unwrap_or_else(PoisonError::into_inner);
-        // A paused recording drops its buffers; a failed stream delivers nothing more.
         if state.paused || state.failed.is_some() {
             return;
         }
         let hw = state.hw_channels;
         let mut out = Vec::with_capacity(data.len() / hw * usize::from(state.channels.max(1)));
-        // cpal hands over whole interleaved frames; a partial tail (never sent) is ignored.
         for frame in data.chunks(hw) {
             if frame.len() < hw {
                 break;
@@ -173,15 +156,10 @@ fn deliver(data: &[f32], tap: &Mutex<TapData>) {
     sink(chunk);
 }
 
-/// Records the stream's first fatal failure; the next answer surfaces it instead of a stale
-/// meter.
 fn on_stream_error(tap: &Mutex<TapData>, error: CpalError) {
-    // An input xrun is a skipped buffer, not a dead stream; the host keeps capturing.
     if matches!(error.kind(), CpalErrorKind::Xrun) {
         return;
     }
-    // WASAPI's default-device-change notices carry no message and leave capture running; real
-    // failures arrive with one.
     if matches!(
         error.kind(),
         CpalErrorKind::StreamInvalidated | CpalErrorKind::DeviceNotAvailable
@@ -190,14 +168,11 @@ fn on_stream_error(tap: &Mutex<TapData>, error: CpalError) {
         return;
     }
     let mut state = tap.lock().unwrap_or_else(PoisonError::into_inner);
-    // Mid-stream failures are Backend whatever cpal named them; RecorderError has no room for
-    // the message text.
     if state.failed.is_none() {
         state.failed = Some(RecorderError::new(ErrorKind::Backend));
     }
 }
 
-/// One recording in flight. Dropping it drops the stream, which is what halts WASAPI capture.
 struct Active {
     stream: Stream,
     tap: Arc<Mutex<TapData>>,
@@ -205,14 +180,12 @@ struct Active {
     path: Option<String>,
 }
 
-// Boxed: the stream makes `Active` large, and the idle states should not pay for it.
 enum Phase {
     Idle,
     Active(Box<Active>),
     Disposed,
 }
 
-/// The device's single recording: one gate, shared by every handle the recorder hands out.
 struct Shared {
     phase: Phase,
 }
@@ -220,12 +193,10 @@ struct Shared {
 static SHARED: LazyLock<Mutex<Shared>> =
     LazyLock::new(|| Mutex::new(Shared { phase: Phase::Idle }));
 
-/// The recording lock. A poisoned lock keeps its last state and the next call still answers.
 fn lock_shared() -> MutexGuard<'static, Shared> {
     SHARED.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Whole milliseconds of `frames` at `rate`, rounded to nearest; a zero rate reports zero.
 fn millis(frames: u64, rate: u32) -> u64 {
     if rate == 0 {
         0
@@ -234,13 +205,10 @@ fn millis(frames: u64, rate: u32) -> u64 {
     }
 }
 
-/// Pause and resume drive the stream and flip the tap's flag; the flag lands only when the
-/// stream call succeeded, so a failed pause leaves delivery untouched.
 fn set_paused(paused: bool) -> Result<(), RecorderError> {
     let mut guard = lock_shared();
     match &mut guard.phase {
         Phase::Active(active) => {
-            // cpal 0.18 names resume `play`.
             let outcome = if paused {
                 active.stream.pause()
             } else {
@@ -259,8 +227,6 @@ fn set_paused(paused: bool) -> Result<(), RecorderError> {
     }
 }
 
-/// Ends a recording and answers what it left behind. The phase swap happens first, so the call
-/// resolves exactly once; the lock frees before the stream drops, or a re-entrant sink deadlocks.
 fn finish(discard: bool) -> Result<StoppedRecording, RecorderError> {
     let Active {
         stream,
@@ -271,7 +237,6 @@ fn finish(discard: bool) -> Result<StoppedRecording, RecorderError> {
         let mut guard = lock_shared();
         match std::mem::replace(&mut guard.phase, Phase::Idle) {
             Phase::Active(active) => *active,
-            // Disposed stays disposed: the swap above was only a peek at the phase.
             Phase::Disposed => {
                 guard.phase = Phase::Disposed;
                 return Err(RecorderError::new(ErrorKind::NotAvailable));
@@ -279,10 +244,8 @@ fn finish(discard: bool) -> Result<StoppedRecording, RecorderError> {
             Phase::Idle => return Err(RecorderError::new(ErrorKind::InvalidState)),
         }
     };
-    // WASAPI's drop joins the audio thread, so it must run with the recording lock released.
     drop(stream);
     if discard {
-        // Cancel keeps nothing: the samples live only in memory until stop writes them.
         return Ok(StoppedRecording::default());
     }
     let data = tap.lock().unwrap_or_else(PoisonError::into_inner);
@@ -300,17 +263,14 @@ fn finish(discard: bool) -> Result<StoppedRecording, RecorderError> {
 
 impl Backend for NativeBackend {
     fn check_permissions(&self) -> BackendFuture<'_, Result<PermissionState, RecorderError>> {
-        // WASAPI has no consent call to make; the privacy settings speak at stream start.
         Box::pin(ready(Ok(PermissionState::Granted)))
     }
 
     fn request_permissions(&self) -> BackendFuture<'_, Result<PermissionState, RecorderError>> {
-        // There is no prompt to show; the first stream start is where Windows says no.
         Box::pin(ready(Ok(PermissionState::Granted)))
     }
 
     fn list_input_devices(&self) -> BackendFuture<'_, Result<Vec<InputDevice>, RecorderError>> {
-        // Stable device ids live behind extra crates; the device's display name is this layer's id.
         let answer = cpal::default_host()
             .input_devices()
             .map(|devices| {
@@ -332,8 +292,6 @@ impl Backend for NativeBackend {
         &self,
         encoder: Encoder,
     ) -> BackendFuture<'_, Result<bool, RecorderError>> {
-        // The layer writes PCM itself through the shared WAV writer; compressed encoders are
-        // v2 work and answer false.
         let supported = matches!(encoder, Encoder::Wav | Encoder::Pcm16bits);
         Box::pin(ready(Ok(supported)))
     }
@@ -359,9 +317,6 @@ impl Backend for NativeBackend {
         let device = host
             .default_input_device()
             .ok_or_else(|| RecorderError::new(ErrorKind::NotAvailable))?;
-        // The device's own default config is the one format guaranteed to open; this layer
-        // converts rate and channels in software, so no configured value is out of range here.
-        // A device that will not open f32 (WASAPI's shared-mix format) answers its refusal.
         let default = device.default_input_config().map_err(map_cpal_error)?;
         let tap = Arc::new(Mutex::new(TapData::new(
             config,
@@ -371,7 +326,6 @@ impl Backend for NativeBackend {
         )));
         let data_tap = tap.clone();
         let error_tap = tap.clone();
-        // The timeout bounds the build: `None` would wait indefinitely, and start must not hang.
         let stream = device
             .build_input_stream::<f32, _, _>(
                 default.config(),
@@ -380,7 +334,6 @@ impl Backend for NativeBackend {
                 Some(Duration::from_secs(2)),
             )
             .map_err(map_cpal_error)?;
-        // cpal 0.18 names resume `play`; a built stream delivers nothing until it runs.
         stream.play().map_err(map_cpal_error)?;
         guard.phase = Phase::Active(Box::new(Active {
             stream,
@@ -405,11 +358,8 @@ impl Backend for NativeBackend {
             Phase::Active(active) => {
                 let data = active.tap.lock().unwrap_or_else(PoisonError::into_inner);
                 if let Some(error) = &data.failed {
-                    // A dead stream reports its failure; the meters would be a stale lie.
                     Err(error.clone())
                 } else {
-                    // A revoked permission can deliver silence instead of an error; these meters
-                    // are how the app sees it.
                     Ok(Amplitude {
                         average: data.average,
                         peak: data.peak,
@@ -434,8 +384,6 @@ impl Backend for NativeBackend {
     fn dispose(&self) -> BackendFuture<'_, Result<(), RecorderError>> {
         let mut guard = lock_shared();
         let old = std::mem::replace(&mut guard.phase, Phase::Disposed);
-        // The old recording drops after the lock: its stream teardown joins the audio thread,
-        // which a re-entrant sink must be able to unblock.
         drop(guard);
         drop(old);
         Box::pin(ready(Ok(())))

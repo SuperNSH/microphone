@@ -1,4 +1,3 @@
-/** The codes a recorder rejection carries. Apps match on `code`. */
 export type RecorderErrorCode =
   | "ERR_MICROPHONE_NOT_AVAILABLE"
   | "ERR_MICROPHONE_PERMISSION_DENIED"
@@ -9,7 +8,6 @@ export type RecorderErrorCode =
   | "ERR_MICROPHONE_FORMAT_NOT_SUPPORTED"
   | "ERR_MICROPHONE_BACKEND";
 
-/** Same wording as the Rust crate's messages. None holds the reason text. */
 const MESSAGES: Record<RecorderErrorCode, string> = {
   ERR_MICROPHONE_NOT_AVAILABLE: "Microphone recording is not available on this device.",
   ERR_MICROPHONE_PERMISSION_DENIED: "Recording was refused. Allow microphone access in the system settings.",
@@ -23,7 +21,6 @@ const MESSAGES: Record<RecorderErrorCode, string> = {
 
 const KNOWN = new Set<string>(Object.keys(MESSAGES));
 
-/** A rejection of the microphone API. `code` is the stable name; the message says what to do. */
 export class RecorderError extends Error {
   readonly code: RecorderErrorCode;
 
@@ -34,16 +31,10 @@ export class RecorderError extends Error {
   }
 }
 
-/** The error for a known code. */
 export function recorderError(code: RecorderErrorCode): RecorderError {
   return new RecorderError(code);
 }
 
-/**
- * Turns whatever the native side or a host threw into a coded `RecorderError`. A host's
- * rejection carries `ERR_NSH_HOST_ERROR`, and its message starts with the code, as
- * `ERR_MICROPHONE_CANCELLED: text`. Anything unknown is a backend failure.
- */
 export function asRecorderError(error: unknown): RecorderError {
   if (error instanceof RecorderError) return error;
   const raw = (error ?? {}) as { code?: unknown; message?: unknown };

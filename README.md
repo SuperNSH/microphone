@@ -12,7 +12,7 @@ In the app's directory:
 nsh add nsh-microphone
 ```
 
-Needs NSH 0.7.1 or later. In a Rust app, `cargo add nsh-microphone` pulls in nsh-core 0.7.
+Needs NSH 0.8.0 or later. In a Rust app, `cargo add nsh-microphone` pulls in nsh-core 0.8.
 
 In TSX, import from `nsh-microphone`, `nsh-microphone/rust` and `nsh-microphone/memory`.
 

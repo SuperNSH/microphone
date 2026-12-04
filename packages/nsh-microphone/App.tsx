@@ -1,7 +1,6 @@
 import { mount, signal, Text, View } from "nsh";
 import { asRecorderError, memoryBackend, Recorder } from "./src";
 
-// The entry runs on a memory backend, so opening it never touches a real microphone.
 const recorder = new Recorder({ backend: memoryBackend() });
 
 const message = signal("idle");

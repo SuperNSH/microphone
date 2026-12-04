@@ -1,5 +1,3 @@
-//! The web is an unsupported target: every method answers `NotAvailable` and resolves at once.
-
 use crate::{
     backend::{Backend, BackendFuture, ChunkSink},
     error::{ErrorKind, RecorderError},

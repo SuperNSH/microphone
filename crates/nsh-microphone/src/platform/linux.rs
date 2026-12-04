@@ -1,12 +1,3 @@
-//! Linux: cpal's ALSA host captures at the hardware rate and this layer resamples and writes
-//! PCM. Building links ALSA, so `libasound2-dev` must be present (CI installs it); PulseAudio
-//! and PipeWire systems expose their devices through ALSA's plugin stack, so every device name
-//! below comes through it.
-//!
-//! ALSA offers no consent prompt to ask, so permissions answer `Granted` (a Partial named in
-//! docs/parity.md). `Wav` and `Pcm16bits` answer supported; a file output accumulates in memory
-//! and `write_wav` writes it on stop.
-
 use std::{
     future::ready,
     sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError},
@@ -30,8 +21,6 @@ use crate::{
 
 pub(crate) struct NativeBackend;
 
-/// Linear rate conversion over interleaved frames: `step` is source frames per output frame and
-/// `frac` the spot inside the current interval; both carry across buffers so seams interpolate.
 struct Resampler {
     step: f64,
     frac: f64,
@@ -40,7 +29,6 @@ struct Resampler {
 
 impl Resampler {
     fn new(hw_rate: u32, rate: u32) -> Self {
-        // A zero rate (never allowed by the recorder) falls back to passthrough, not a division.
         let step = if hw_rate > 0 && rate > 0 {
             f64::from(hw_rate) / f64::from(rate)
         } else {
@@ -54,7 +42,6 @@ impl Resampler {
     }
 }
 
-/// What the stream callbacks write and the API reads: samples, meters, the drop flags.
 struct Capture {
     sink: ChunkSink,
     keep: bool,
@@ -90,7 +77,6 @@ impl Capture {
         }
     }
 
-    /// Converts one hardware buffer to configured-rate output samples, meters included.
     fn push_buffer(&mut self, hw: &[f32]) -> AudioChunk {
         let channels = usize::from(self.channels.max(1));
         let width = usize::from(self.hw_channels.max(1));
@@ -123,8 +109,6 @@ impl Capture {
     }
 }
 
-/// Mixes or splits one interleaved hardware frame to `channels` configured channels; wider
-/// layouts collapse to their average.
 fn remap_frame(hw: &[f32], out: &mut Vec<f32>, channels: usize) {
     match (hw.len(), channels) {
         (1, 1) => out.push(hw[0]),
@@ -142,8 +126,6 @@ fn remap_frame(hw: &[f32], out: &mut Vec<f32>, channels: usize) {
     }
 }
 
-/// One recording in flight. The lock order is always recording state first, capture second; the
-/// stream callbacks never take the first lock.
 struct Active {
     stream: Stream,
     capture: Arc<Mutex<Capture>>,
@@ -151,14 +133,12 @@ struct Active {
     path: Option<String>,
 }
 
-// Boxed: the stream makes `Active` large, and the idle states should not pay for it.
 enum Phase {
     Idle,
     Active(Box<Active>),
     Disposed,
 }
 
-/// The device's single recording: one gate, shared by every handle the recorder hands out.
 struct Shared {
     phase: Phase,
 }
@@ -166,12 +146,10 @@ struct Shared {
 static SHARED: LazyLock<Mutex<Shared>> =
     LazyLock::new(|| Mutex::new(Shared { phase: Phase::Idle }));
 
-/// The recording lock. A poisoned lock keeps its last state and the next call still answers.
 fn lock_shared() -> MutexGuard<'static, Shared> {
     SHARED.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Whole milliseconds of `frames` at `rate`, rounded to nearest; a zero rate reports zero.
 fn millis(frames: u64, rate: u32) -> u64 {
     if rate == 0 {
         0
@@ -180,8 +158,6 @@ fn millis(frames: u64, rate: u32) -> u64 {
     }
 }
 
-/// A cpal failure as one of ours, by kind. cpal carries no numeric host code, so `status` stays
-/// empty and the kind alone names the refusal.
 fn map_error(error: cpal::Error) -> RecorderError {
     match error.kind() {
         cpal::ErrorKind::DeviceNotAvailable | cpal::ErrorKind::HostUnavailable => {
@@ -194,12 +170,9 @@ fn map_error(error: cpal::Error) -> RecorderError {
     }
 }
 
-/// Reads one ALSA buffer into the shared capture state; the sink runs after the lock is gone so
-/// a callback that re-enters the recorder cannot deadlock the audio thread.
 fn deliver(hw: &[f32], capture: &Mutex<Capture>) {
     let (sink, chunk) = {
         let mut data = capture.lock().unwrap_or_else(PoisonError::into_inner);
-        // A paused recording drops its buffers; a failed stream delivers nothing more.
         if data.paused || data.failure.is_some() {
             return;
         }
@@ -214,21 +187,16 @@ fn deliver(hw: &[f32], capture: &Mutex<Capture>) {
     sink(chunk);
 }
 
-/// Records the stream's first fatal failure; the next answer surfaces it instead of a stale
-/// meter.
 fn record_failure(capture: &Mutex<Capture>, error: cpal::Error) {
-    // An input xrun is a skipped buffer, not a dead stream; ALSA recovers and keeps capturing.
     if matches!(error.kind(), cpal::ErrorKind::Xrun) {
         return;
     }
     let mut data = capture.lock().unwrap_or_else(PoisonError::into_inner);
     if data.failure.is_none() {
-        // Mid-stream errors are Backend whatever cpal named them; the contract pins them there.
         data.failure = Some(RecorderError::new(ErrorKind::Backend));
     }
 }
 
-/// Builds and starts one typed input stream; `to_float` maps the hardware's own samples to f32.
 fn open_stream<T>(
     device: &cpal::Device,
     native: StreamConfig,
@@ -243,23 +211,17 @@ where
         .build_input_stream::<T, _, _>(
             native,
             move |data: &[T], _info: &InputCallbackInfo| {
-                // One conversion per buffer keeps the audio thread free of per-sample locking.
                 let hw: Vec<f32> = data.iter().map(|value| to_float(*value)).collect();
                 deliver(&hw, &capture);
             },
             move |error: cpal::Error| record_failure(&failure, error),
-            // The timeout bounds the build: `None` would wait indefinitely, and start must not
-            // hang.
             Some(Duration::from_secs(2)),
         )
         .map_err(map_error)?;
-    // A built stream delivers nothing until play starts it.
     stream.play().map_err(map_error)?;
     Ok(stream)
 }
 
-/// Builds the input stream on the hardware's own format, converting every sample to f32 frames.
-/// Formats this layer does not convert answer `FormatNotSupported`.
 fn build_stream(
     device: &cpal::Device,
     native: StreamConfig,
@@ -274,13 +236,10 @@ fn build_stream(
         SampleFormat::U16 => open_stream::<u16>(device, native, capture, |value| {
             (f32::from(value) - 32768.0) / 32768.0
         }),
-        // Wider ints, doubles and DSD have no converter here; PCM-only is v1's scope.
         _ => Err(RecorderError::new(ErrorKind::FormatNotSupported)),
     }
 }
 
-/// Ends a recording and answers what it left behind. The phase swap happens first, so the call
-/// resolves exactly once; the lock frees before the stream drops, or a re-entrant sink deadlocks.
 fn finish(discard: bool) -> Result<StoppedRecording, RecorderError> {
     let Active {
         stream,
@@ -291,7 +250,6 @@ fn finish(discard: bool) -> Result<StoppedRecording, RecorderError> {
         let mut guard = lock_shared();
         match std::mem::replace(&mut guard.phase, Phase::Idle) {
             Phase::Active(active) => *active,
-            // Disposed stays disposed: the swap above was only a peek at the phase.
             Phase::Disposed => {
                 guard.phase = Phase::Disposed;
                 return Err(RecorderError::new(ErrorKind::NotAvailable));
@@ -299,16 +257,12 @@ fn finish(discard: bool) -> Result<StoppedRecording, RecorderError> {
             Phase::Idle => return Err(RecorderError::new(ErrorKind::InvalidState)),
         }
     };
-    // Dropping the stream stops and joins ALSA's worker; it must run with the recording lock
-    // released, so a sink that calls back into the recorder can take it.
     drop(stream);
     if discard {
-        // Cancel keeps nothing: the samples live only in memory until stop writes them.
         return Ok(StoppedRecording::default());
     }
     let data = capture.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(error) = &data.failure {
-        // A stream that died mid-flight answers the stop; the partial file is not it.
         return Err(error.clone());
     }
     match path {
@@ -320,8 +274,6 @@ fn finish(discard: bool) -> Result<StoppedRecording, RecorderError> {
     }
 }
 
-/// Pause and resume drive the stream and flip the capture's flag; the flag lands only when the
-/// stream call succeeded, so a failed pause leaves delivery untouched.
 fn set_paused(paused: bool) -> Result<(), RecorderError> {
     let mut guard = lock_shared();
     match &mut guard.phase {
@@ -332,8 +284,6 @@ fn set_paused(paused: bool) -> Result<(), RecorderError> {
                 active.stream.play()
             };
             answer.map_err(map_error)?;
-            // ALSA's pause suspends the PCM without synchronizing its worker, so deliver drops
-            // what a callback already running would push.
             active
                 .capture
                 .lock()
@@ -348,20 +298,15 @@ fn set_paused(paused: bool) -> Result<(), RecorderError> {
 
 impl Backend for NativeBackend {
     fn check_permissions(&self) -> BackendFuture<'_, Result<PermissionState, RecorderError>> {
-        // ALSA offers no consent prompt to ask; the session's own access governs capture.
-        // A Partial, named in docs/parity.md.
         Box::pin(ready(Ok(PermissionState::Granted)))
     }
 
     fn request_permissions(&self) -> BackendFuture<'_, Result<PermissionState, RecorderError>> {
-        // There is no prompt to show, so asking changes nothing.
         Box::pin(ready(Ok(PermissionState::Granted)))
     }
 
     fn list_input_devices(&self) -> BackendFuture<'_, Result<Vec<InputDevice>, RecorderError>> {
         let host = cpal::default_host();
-        // input_devices is devices() kept to capture sides; a device that will not even
-        // describe is skipped, not fatal.
         let answer = host
             .input_devices()
             .map(|devices| {
@@ -383,8 +328,6 @@ impl Backend for NativeBackend {
         &self,
         encoder: Encoder,
     ) -> BackendFuture<'_, Result<bool, RecorderError>> {
-        // The layer writes PCM itself through the shared WAV writer; compressed encoders are
-        // v2 work and answer false.
         let supported = matches!(encoder, Encoder::Wav | Encoder::Pcm16bits);
         Box::pin(ready(Ok(supported)))
     }
@@ -410,8 +353,6 @@ impl Backend for NativeBackend {
         let Some(device) = host.default_input_device() else {
             return Err(RecorderError::new(ErrorKind::NotAvailable));
         };
-        // The hardware's own config is what ALSA opens cleanly; the callback remaps and
-        // resamples it into the configured shape.
         let native = device.default_input_config().map_err(map_error)?;
         let capture = Arc::new(Mutex::new(Capture::new(
             config,
@@ -451,11 +392,8 @@ impl Backend for NativeBackend {
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner);
                 if let Some(error) = &data.failure {
-                    // A dead stream reports its failure; the meters would be a stale lie.
                     Err(error.clone())
                 } else {
-                    // A revoked permission can deliver silence instead of an error; these meters
-                    // are how the app sees it.
                     Ok(Amplitude {
                         average: data.average,
                         peak: data.peak,
@@ -480,8 +418,6 @@ impl Backend for NativeBackend {
     fn dispose(&self) -> BackendFuture<'_, Result<(), RecorderError>> {
         let mut guard = lock_shared();
         let old = std::mem::replace(&mut guard.phase, Phase::Disposed);
-        // The old recording drops after the lock: its stream teardown joins the audio thread,
-        // which a re-entrant sink must be able to unblock.
         drop(guard);
         drop(old);
         Box::pin(ready(Ok(())))
