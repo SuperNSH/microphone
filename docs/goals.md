@@ -4,7 +4,7 @@ nsh-microphone records audio to a file or an in-memory stream for Native Shell a
 
 The reference behavior cited below was read from the checkouts in `.refs/` on 2026-11-09: Flutter `record` (`record/lib/src/record.dart` and `record_platform_interface`), `react-native-audio-api` (`core/AudioRecorder.ts`, `types.ts`, `system/types.ts`), and `cpal` (local master is 0.19.0; the pinned dependency is 0.18.2, whose published `Error`/`ErrorKind` surface and `Stream::pause`/`play` were verified on docs.rs).
 
-The behavior rows below were verified by CI run https://github.com/SuperNSH/microphone/actions/runs/44381766793: every job then in the workflow passed (format; rust on ubuntu, macos, windows; cross-check for iOS, iOS simulator, Android, wasm; typescript). The standardized workflow runs the same suites in the root layout and adds the package check, the Rust example, demo packaging and Pages. Platform layers are compiled and linted in CI, not run on devices.
+The behavior rows below were verified by CI run https://github.com/SuperNSH/microphone/actions/runs/44381766793: every job then in the workflow passed (format; rust on ubuntu, macos, windows; cross-check for iOS, iOS simulator, Android, wasm; typescript). The standardized workflow's rust and typescript jobs passed in run https://github.com/SuperNSH/microphone/actions/runs/47906625963; it adds the package check, the Rust example, demo packaging and Pages. Platform layers are compiled and linted in CI, not run on devices.
 
 Rust test names are in `tests/`. TypeScript tests are in `examples/tsx-app/tests/`.
 
