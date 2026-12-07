@@ -30,16 +30,13 @@ impl Encoder {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum Output {
-    File { path: String },
+    File {
+        path: String,
+    },
+    #[default]
     Stream,
-}
-
-impl Default for Output {
-    fn default() -> Self {
-        Self::Stream
-    }
 }
 
 #[non_exhaustive]

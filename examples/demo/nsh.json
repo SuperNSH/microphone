@@ -1,0 +1,25 @@
+{
+  "name": "Microphone demo",
+  "id": "dev.supernsh.microphone.demo",
+  "version": "0.1.0",
+  "build": 1,
+  "entry": "App.tsx",
+  "capabilities": {},
+  "dependencies": {
+    "nsh-microphone": { "path": "../.." }
+  },
+  "ios": {
+    "infoPlist": {
+      "NSMicrophoneUsageDescription": "The demo records a short voice note with the microphone."
+    }
+  },
+  "macos": {
+    "infoPlist": {
+      "NSMicrophoneUsageDescription": "The demo records a short voice note with the microphone."
+    },
+    "entitlements": { "com.apple.security.device.audio-input": true }
+  },
+  "android": {
+    "permissions": ["android.permission.RECORD_AUDIO"]
+  }
+}

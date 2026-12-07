@@ -1,5 +1,5 @@
 import { mount, signal, Text, View } from "nsh";
-import { Recorder, memoryBackend } from "../../src";
+import { Recorder, memoryBackend } from "nsh-microphone";
 
 const backend = memoryBackend();
 const recorder = new Recorder({ backend });

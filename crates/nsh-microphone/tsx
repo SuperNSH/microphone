@@ -1,1 +1,0 @@
-../../packages/nsh-microphone/src

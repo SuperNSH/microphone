@@ -7,7 +7,7 @@ import {
   recorderError,
   useMicrophoneAvailability,
   type RecorderBackend,
-} from "../../src";
+} from "nsh-microphone";
 
 const reads = signal(0);
 let readCount = 0;

@@ -4,7 +4,7 @@ Each row names one API of Flutter's `record` (the names come from `.refs/record`
 
 Status words:
 
-- **Done**: code and a test exist and the named CI jobs passed in run https://github.com/SuperNSH/microphone/actions/runs/44381766793 (format, rust on ubuntu, macos and windows, cross-check for iOS, iOS simulator, Android and wasm, typescript).
+- **Done**: code and a test exist and the named CI jobs passed in run https://github.com/SuperNSH/microphone/actions/runs/44381766793, before the root-layout move (format, rust on ubuntu, macos and windows, cross-check for iOS, iOS simulator, Android and wasm, typescript). The standardized workflow re-runs the suites from the root crate.
 - **Compiled in CI**: the code compiles and is clippy-clean on its target in that run; its behaviour needs a device and is unverified.
 - **Unverified**: code and tests exist, and no CI run has passed them yet. The row says what to confirm.
 - **Partial**: implemented, with a limit named in the row.
@@ -13,7 +13,7 @@ Status words:
 
 Rows are Done only for what the CI run exercises: the Rust and TypeScript suites run over the fake backend, and the platform layers are compiled, not run against hardware.
 
-Rust test names are in `crates/nsh-microphone/tests/`. TypeScript tests are in `packages/nsh-microphone/tests/`.
+Rust test names are in `tests/`. TypeScript tests are in `examples/tsx-app/tests/`.
 
 ## Methods of `RecordPlatform`
 
@@ -77,7 +77,7 @@ Rust test names are in `crates/nsh-microphone/tests/`. TypeScript tests are in `
 
 ## Failure mapping
 
-`record` surfaces failures as `PlatformException` through the method channel (4.x releases wrapped them in a `RecordException`); the codes are platform-specific strings with no taxonomy of their own, and a denied permission is a `false` answer from `hasPermission`, not an exception. This library codes every failure with a stable `ERR_MICROPHONE_*` string — apps match on codes, in Rust and TypeScript alike — keeps the platform's numeric status in `RecorderError::status()` where the host gives one, and the TS side parses a `CODE: message` host rejection back into the code. The mapping lives in the platform layers (`crates/nsh-microphone/src/platform/*.rs`) and both error modules (`crates/nsh-microphone/src/error.rs`, `packages/nsh-microphone/src/errors.ts`).
+`record` surfaces failures as `PlatformException` through the method channel (4.x releases wrapped them in a `RecordException`); the codes are platform-specific strings with no taxonomy of their own, and a denied permission is a `false` answer from `hasPermission`, not an exception. This library codes every failure with a stable `ERR_MICROPHONE_*` string — apps match on codes, in Rust and TypeScript alike — keeps the platform's numeric status in `RecorderError::status()` where the host gives one, and the TS side parses a `CODE: message` host rejection back into the code. The mapping lives in the platform layers (`src/platform/*.rs`) and both error modules (`src/error.rs`, `tsx/errors.ts`).
 
 | `record` failure | Code here | Status | Covered by |
 |---|---|---|---|
