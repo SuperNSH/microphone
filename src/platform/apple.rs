@@ -273,9 +273,7 @@ fn install_tap(node: &AVAudioInputNode, format: &AVAudioFormat, tap: Arc<Mutex<T
     // node's own, which the engine accepts for an input tap.
 
     let new_sel = sel!(installTapOnBus:bufferSize:format:error:block:);
-    // let old_sel = sel!(installTapOnBus:bufferSize:format:usingBlock:);
     let has_new_api: bool = unsafe { msg_send![node, respondsToSelector: new_sel] };
-    // let has_old_api: bool = unsafe { msg_send![node, respondsToSelector: old_sel] };
 
     if has_new_api {
         let mut error: *mut NSError = std::ptr::null_mut();
