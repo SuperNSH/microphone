@@ -29,12 +29,10 @@ pub fn screen(recorder: Recorder) -> impl IntoElement {
             status.set("starting".to_owned());
             let task = owner.run(|| {
                 spawn(async move {
-                    let config = RecordConfig {
-                        encoder: Encoder::Wav,
-                        output: Output::File {
-                            path: "note.wav".to_owned(),
-                        },
-                        ..RecordConfig::default()
+                    let mut config = RecordConfig::default();
+                    config.encoder = Encoder::Wav;
+                    config.output = Output::File {
+                        path: "note.wav".to_owned(),
                     };
                     match recorder.start(&config, Arc::new(|_| {})).await {
                         Ok(()) => status.set("recording".to_owned()),

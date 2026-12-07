@@ -60,11 +60,9 @@ use std::sync::Arc;
 use nsh_microphone::{Encoder, Output, RecordConfig, Recorder, RecorderError};
 
 async fn record_note(recorder: &Recorder) -> Result<Option<String>, RecorderError> {
-    let config = RecordConfig {
-        encoder: Encoder::Wav,
-        output: Output::File { path: "note.wav".to_owned() },
-        ..RecordConfig::default()
-    };
+    let mut config = RecordConfig::default();
+    config.encoder = Encoder::Wav;
+    config.output = Output::File { path: "note.wav".to_owned() };
     recorder.start(&config, Arc::new(|_chunk| {})).await?;
     let stopped = recorder.stop().await?;
     Ok(stopped.path)
