@@ -35,7 +35,7 @@ CI jobs (authored in `.github/workflows/ci.yml`): `format` (rustfmt check for th
 | The availability hook checks at start, refreshes on demand, and reports a failed check with its code | `rust` + `typescript` | `r_availability_wakes_only_on_change` | "availability checks at start and refreshes on demand"; "availability reports a failed check with its code" in `availability.test.tsx` |
 | The platform layers compile for their targets (Apple, Android, wasm) | `cross-check` clippy per target | no host tests; behavior is Platform only | none |
 | Both trees are format-clean and warning-free | `format`; `typescript` build with no warnings | — | — |
-| Every behaviour ships a test in both languages; status claims match CI (AGENTS.md) | these tables; claims are Done only for jobs that passed in the run above | — | — |
+| Every behaviour ships a test in both languages; status claims match CI (AGENTS.md) | these tables; claims are Done only for jobs that passed in the runs above | — | — |
 
 ## Error model
 
