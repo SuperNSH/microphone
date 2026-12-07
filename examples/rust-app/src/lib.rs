@@ -3,7 +3,7 @@ use std::sync::Arc;
 use nsh_base::theme;
 use nsh_core::element::desktop::window;
 use nsh_core::prelude::*;
-use nsh_microphone::{Encoder, FakeBackend, Output, RecordConfig, Recorder};
+use nsh_microphone::{AudioChunk, Encoder, FakeBackend, Output, RecordConfig, Recorder};
 
 #[native_module("rust-app/native")]
 fn native(registry: &mut Registry) {
@@ -34,7 +34,7 @@ pub fn screen(recorder: Recorder) -> impl IntoElement {
                     config.output = Output::File {
                         path: "note.wav".to_owned(),
                     };
-                    match recorder.start(&config, Arc::new(|_| {})).await {
+                    match recorder.start(&config, Arc::new(|_: AudioChunk| {})).await {
                         Ok(()) => status.set("recording".to_owned()),
                         Err(error) => status.set(error.code().to_owned()),
                     }
