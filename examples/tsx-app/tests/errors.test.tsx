@@ -1,5 +1,5 @@
 import { expect, test } from "nsh/test";
-import { asRecorderError, recorderError, type RecorderErrorCode } from "../src";
+import { asRecorderError, recorderError, type RecorderErrorCode } from "nsh-microphone";
 
 const MESSAGES: Record<RecorderErrorCode, string> = {
   ERR_MICROPHONE_NOT_AVAILABLE: "Microphone recording is not available on this device.",

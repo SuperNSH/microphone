@@ -1,5 +1,5 @@
 import { expect, test } from "nsh/test";
-import { Recorder, memoryBackend } from "../src";
+import { Recorder, memoryBackend } from "nsh-microphone";
 
 async function delivered(): Promise<void> {
   for (let turn = 0; turn < 4; turn += 1) await Promise.resolve();

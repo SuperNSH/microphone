@@ -1,8 +1,7 @@
 import { mount, signal, Text, View } from "nsh";
-import { asRecorderError, memoryBackend, Recorder } from "./src";
+import { asRecorderError, memoryBackend, Recorder } from "nsh-microphone";
 
 const recorder = new Recorder({ backend: memoryBackend() });
-
 const message = signal("idle");
 
 function record() {

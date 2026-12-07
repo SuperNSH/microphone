@@ -6,7 +6,7 @@ import {
   type AudioChunk,
   type Encoder,
   type RecorderBackend,
-} from "../src";
+} from "nsh-microphone";
 
 test("zero sample rate rejects ERR_MICROPHONE_INVALID_ARGUMENT", async () => {
   const backend = memoryBackend();
