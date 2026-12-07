@@ -4,21 +4,21 @@ nsh-microphone records audio to a file or an in-memory stream for Native Shell a
 
 The reference behavior cited below was read from the checkouts in `.refs/` on 2026-11-09: Flutter `record` (`record/lib/src/record.dart` and `record_platform_interface`), `react-native-audio-api` (`core/AudioRecorder.ts`, `types.ts`, `system/types.ts`), and `cpal` (local master is 0.19.0; the pinned dependency is 0.18.2, whose published `Error`/`ErrorKind` surface and `Stream::pause`/`play` were verified on docs.rs).
 
-Verified by CI run https://github.com/SuperNSH/microphone/actions/runs/44381766793: every job passed (format; rust on ubuntu, macos, windows; cross-check for iOS, iOS simulator, Android, wasm; typescript). Every test named below ran in the `rust` and `typescript` jobs. Platform layers are compiled and linted there, not run on devices.
+The behavior rows below were verified by CI run https://github.com/SuperNSH/microphone/actions/runs/44381766793: every job then in the workflow passed (format; rust on ubuntu, macos, windows; cross-check for iOS, iOS simulator, Android, wasm; typescript). The standardized workflow runs the same suites in the root layout and adds the package check, the Rust example, demo packaging and Pages. Platform layers are compiled and linted in CI, not run on devices.
 
-Rust test names are in `crates/nsh-microphone/tests/`. TypeScript tests are in `packages/nsh-microphone/tests/`.
+Rust test names are in `tests/`. TypeScript tests are in `examples/tsx-app/tests/`.
 
 ## Goals
 
-- One recording API in two deliverables that stay in lockstep: `crates/nsh-microphone` (library `nsh_microphone`) and `packages/nsh-microphone` (TypeScript). Same API names, same behavior, every behaviour tested in both languages.
+- One recording API in two deliverables that stay in lockstep: the root crate `nsh-microphone` (library `nsh_microphone`) and `tsx/` (TypeScript). Same API names, same behavior, every behaviour tested in both languages.
 - The API follows the references: the recorder methods and `RecordConfig` from Flutter `record`, the permission vocabulary ("granted" / "denied" / "undetermined") from react-native-audio-api, and the encoder strings from `record`'s `AudioEncoder` plus Vorbis, which react-native-audio-api's `FileFormat.VorbisWebm` carries.
 - Platform split: one Apple layer (an AVAudioEngine input tap) serves iOS and macOS; Android records through `AudioRecord` over JNI; Windows and Linux use cpal 0.18.2; the web is an unsupported target answering `ERR_MICROPHONE_NOT_AVAILABLE`.
-- The layout mirrors SuperNSH/biometrics exactly: a Cargo workspace with one crate, a sibling `packages/` TS package, `docs/`, and the `site/` status page. No demo app.
+- The layout mirrors SuperNSH/biometrics: the crate at the root, `tsx/`, `tests/`, `docs/`, and three examples — a user-facing demo, a TSX test app and a Rust test app.
 - The crate doc's promise is the engineering rule: each call resolves exactly once — success, a coded failure, or a cancel.
 
 ## Acceptance criteria
 
-CI jobs (authored in `.github/workflows/ci.yml`): `format` (rustfmt check); `rust` (ubuntu/macos/windows: `cargo clippy -p nsh-microphone --all-targets -- -D warnings`, `cargo test -p nsh-microphone --all-targets`); `cross-check` (clippy for aarch64-apple-ios, aarch64-apple-ios-sim, aarch64-linux-android, wasm32-unknown-unknown); `typescript` (in `packages/nsh-microphone`: `nsh check`, `nsh build` with no warnings, `nsh test`).
+CI jobs (authored in `.github/workflows/ci.yml`): `format` (rustfmt check for the root crate and `examples/rust-app`); `rust` (ubuntu/macos/windows: `cargo clippy -p nsh-microphone --all-targets --all-features -- -D warnings`, `cargo test -p nsh-microphone --all-features --no-fail-fast`, plus the Rust example's clippy and tests); `package` (`scripts/publish-crates.sh verify` and `scripts/check-nsh-add.sh`); `cross-check` (clippy for aarch64-apple-ios, aarch64-apple-ios-sim, aarch64-linux-android, wasm32-unknown-unknown); `typescript` (in `examples/tsx-app`: `nsh check`, `nsh build` with no warnings, `nsh test`, and `nsh check` in `examples/demo`); `demo` (nine-target packaging on master); `publish` and `pages` on master.
 
 | Criterion | CI evidence | Rust | TypeScript |
 |---|---|---|---|
@@ -92,4 +92,4 @@ The mapping happens in the platform layers (`src/platform/*`), which put the pla
 
 - Speech-to-text. This library records audio; transcription is another library's job (the crate description says so).
 - Device and emulator runs in CI. AGENTS.md forbids building or testing on developer machines, and CI has no devices; device behavior stays manual for maintainers (the Platform only rows above).
-- Demo app. `examples/demo` and a package `App.tsx` are deliberately omitted; this repo's extra is the `site/` status page, recorded in `docs/decisions.md`.
+- A device or emulator run in CI. The demo is packaged for nine targets, but no runner records audio from real hardware.

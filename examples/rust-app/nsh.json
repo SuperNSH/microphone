@@ -1,0 +1,8 @@
+{
+  "name": "nsh-microphone rust",
+  "id": "dev.supernsh.microphone.rust",
+  "version": "0.1.0",
+  "build": 1,
+  "rust": ".",
+  "root": "App"
+}

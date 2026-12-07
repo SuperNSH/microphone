@@ -4,13 +4,13 @@ Each entry says what was chosen and why. `docs/parity.md` lists what each API do
 
 ## Decided
 
-### NSH 0.7.1
+### NSH 0.8.1
 
-The build targets NSH 0.7.1, the release CI installs (`NSH_VERSION: v0.7.1` from SuperNSH/nsh-builds). It moved from 0.4.0 on 2026-11-12 with no source change, and to 0.5.1, a bug-fix release with no API changes, on 2026-11-17, to 0.6.0 on 2026-11-18, and to 0.7.1 on 2026-11-25. The nsh-core, nsh-engine and nsh-testing versions were verified on crates.io. API names are read from the published `v0.7.1` sources; NSH's HEAD is never used as an API reference.
+The build targets NSH 0.8.1, the release CI installs (`NSH_VERSION: v0.8.1`). It moved from 0.7.1 to 0.8.0 on 2026-12-04, and to 0.8.1 with the root-layout move. The nsh-core, nsh-engine and nsh-testing versions were verified on crates.io. API names are read from the published `v0.8.1` sources; NSH's HEAD is never used as an API reference.
 
 ### cpal on Windows and Linux, the AVAudioEngine tap on every Apple target
 
-The brief's recommended path was "cpal on desktop". Windows and Linux take it (cpal 0.18.2, the WASAPI and ALSA hosts). macOS deviates from that line: it shares the Apple layer with iOS — objc2 0.6, block2 0.6 and objc2-avf-audio 0.3.2's AVAudioEngine input tap — instead of cpal. objc2-avf-audio is declared with `default-features = false` and an explicit feature list — std, alloc, AVAudioApplication, AVAudioBuffer, AVAudioEngine, AVAudioFile, AVAudioFormat, AVAudioIONode, AVAudioMixing, AVAudioNode, AVAudioSession, AVAudioSessionRoute, AVAudioSessionTypes, AVAudioSettings, AVAudioTypes, AVAudioTime — as `crates/nsh-microphone/Cargo.toml` records. AVAudioSessionTypes was added beyond the contract's original list, in a core fix round, because the Apple layer's session and route-change handling needs the types it exposes. The brief's own edge cases demand session handling cpal does not have: a route change must rebuild the audio graph, and a call interruption must stop the tap until an explicit restart, both AVAudioSession notifications. One Apple layer serves iOS and macOS, so the handling is written once. Android records through AudioRecord over JNI (jni 0.22.4 and ndk-context 0.1.1).
+The brief's recommended path was "cpal on desktop". Windows and Linux take it (cpal 0.18.2, the WASAPI and ALSA hosts). macOS deviates from that line: it shares the Apple layer with iOS — objc2 0.6, block2 0.6 and objc2-avf-audio 0.3.2's AVAudioEngine input tap — instead of cpal. objc2-avf-audio is declared with `default-features = false` and an explicit feature list — std, alloc, AVAudioApplication, AVAudioBuffer, AVAudioEngine, AVAudioFile, AVAudioFormat, AVAudioIONode, AVAudioMixing, AVAudioNode, AVAudioSession, AVAudioSessionRoute, AVAudioSessionTypes, AVAudioSettings, AVAudioTypes, AVAudioTime — as `Cargo.toml` records. AVAudioSessionTypes was added beyond the contract's original list, in a core fix round, because the Apple layer's session and route-change handling needs the types it exposes. The brief's own edge cases demand session handling cpal does not have: a route change must rebuild the audio graph, and a call interruption must stop the tap until an explicit restart, both AVAudioSession notifications. One Apple layer serves iOS and macOS, so the handling is written once. Android records through AudioRecord over JNI (jni 0.22.4 and ndk-context 0.1.1).
 
 ### Platforms in scope
 
@@ -34,13 +34,13 @@ The first version of this surface refused a stream output with `ERR_MICROPHONE_I
 
 `onStateChanged` is a listener list on the recorder's gate, fired after each change outside the lock. `onAmplitudeChanged` reads `amplitude()` on a timer: no platform layer meters on its own schedule, so a push would only move the timer into each layer. A Rust call needs an NSH owner (it spawns a task), and the TSX one uses `setInterval`.
 
-### No demo app; the status page is the extra
+### One demo, two test apps
 
-`nsh-biometrics` ships `examples/demo` and the CI jobs that package, release and deploy it. This repo omits the demo deliberately: its extra is the static status page in `site/`, published by `.github/workflows/pages.yml`. ci.yml therefore stops at compile and test; pages.yml publishes the status page.
+`examples/demo` is the user-facing app: it records a WAV file, shows the level meter, and is packaged for the nine CI targets, published as the `latest` release, and deployed to Pages. `examples/tsx-app` holds the `nsh test` suite on the memory backend, and `examples/rust-app` holds the Rust example and its `Headless` test. The old `site/` status page is gone; Pages now serves the web demo.
 
 ### Gates: run in CI only
 
-AGENTS.md forbids building or testing on a developer machine, so every gate runs in `.github/workflows/ci.yml`. Run https://github.com/SuperNSH/microphone/actions/runs/44381766793 on master passed all of them. The typescript job installs `libasound2-dev` because `nsh` compiles the crate on Linux and links ALSA.
+AGENTS.md forbids building or testing on a developer machine, so every gate runs in `.github/workflows/ci.yml`. Run https://github.com/SuperNSH/microphone/actions/runs/44381766793 passed the format, Rust, cross-check and TypeScript gates before the layout move. The standardized workflow adds the package check, the Rust example, demo packaging and Pages. The Linux jobs install `libasound2-dev` and `pkg-config` because `nsh` compiles the crate on Linux and links ALSA.
 
 ### The five references (STEP 0)
 
