@@ -292,10 +292,11 @@ impl Recorder {
         };
         self.shared.backend.pause()?;
         let mut gate = self.shared.gate();
-        if let Some(active) = gate.recording.as_mut() {
-            if active.generation == generation && !active.paused {
-                active.paused = true;
-            }
+        if let Some(active) = gate.recording.as_mut()
+            && active.generation == generation
+            && !active.paused
+        {
+            active.paused = true;
         }
         drop(gate);
         self.shared.announce();
