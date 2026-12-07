@@ -91,5 +91,4 @@ The mapping happens in the platform layers (`src/platform/*`), which put the pla
 ## Out of scope
 
 - Speech-to-text. This library records audio; transcription is another library's job (the crate description says so).
-- Device and emulator runs in CI. AGENTS.md forbids building or testing on developer machines, and CI has no devices; device behavior stays manual for maintainers (the Platform only rows above).
-- A device or emulator run in CI. The demo is packaged for nine targets, but no runner records audio from real hardware.
+- Device and emulator runs in CI. AGENTS.md forbids building or testing on developer machines, and CI has no devices; the demo is packaged, but no runner records audio from real hardware.

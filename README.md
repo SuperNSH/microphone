@@ -40,7 +40,7 @@ The TSX imports are `nsh-microphone`, `nsh-microphone/rust` and `nsh-microphone/
 | Android (arm64) | [microphone-demo-android.apk](https://github.com/SuperNSH/microphone/releases/latest/download/microphone-demo-android.apk) |
 | Web (static site) | [microphone-demo-web.tar.gz](https://github.com/SuperNSH/microphone/releases/latest/download/microphone-demo-web.tar.gz) |
 
-- **macOS:** the app is signed ad hoc, not notarized, and needs macOS 14 or later. Clear the browser quarantine before opening it: `xattr -dr com.apple.quarantine <the unzipped .app>`.
+- **macOS:** the app is signed ad hoc, not notarized. Clear the browser quarantine before opening it: `xattr -dr com.apple.quarantine <the unzipped .app>`.
 - **iOS simulator:** an arm64 simulator build, so it needs Xcode with an iOS simulator runtime on an Apple silicon Mac. Unzip and install it on a booted simulator with `xcrun simctl install booted <the unzipped .app>`, or drag the `.app` onto the simulator window.
 
 The first recording asks for microphone access. iOS and macOS get `NSMicrophoneUsageDescription` and the audio-input entitlement from the crate's `package.metadata.nsh`; Android gets `android.permission.RECORD_AUDIO`.
