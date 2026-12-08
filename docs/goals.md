@@ -4,7 +4,7 @@ nsh-microphone records audio to a file or an in-memory stream for Native Shell a
 
 The reference behavior cited below was read from the checkouts in `.refs/` on 2026-11-09: Flutter `record` (`record/lib/src/record.dart` and `record_platform_interface`), `react-native-audio-api` (`core/AudioRecorder.ts`, `types.ts`, `system/types.ts`), and `cpal` (local master is 0.19.0; the pinned dependency is 0.18.2, whose published `Error`/`ErrorKind` surface and `Stream::pause`/`play` were verified on docs.rs).
 
-The behavior rows below were verified by CI run https://github.com/SuperNSH/microphone/actions/runs/44381766793: every job then in the workflow passed (format; rust on ubuntu, macos, windows; cross-check for iOS, iOS simulator, Android, wasm; typescript). The standardized workflow runs the same suites in the root layout and adds the package check, the Rust example, demo packaging and Pages. Platform layers are compiled and linted in CI, not run on devices.
+The behavior rows below were verified by CI run https://github.com/SuperNSH/microphone/actions/runs/44381766793: every job then in the workflow passed (format; rust on ubuntu, macos, windows; cross-check for iOS, iOS simulator, Android, wasm; typescript). The standardized workflow's rust and typescript jobs passed in run https://github.com/SuperNSH/microphone/actions/runs/47906625963; it adds the package check, the Rust example, demo packaging and Pages. Platform layers are compiled and linted in CI, not run on devices.
 
 Rust test names are in `tests/`. TypeScript tests are in `examples/tsx-app/tests/`.
 
@@ -35,7 +35,7 @@ CI jobs (authored in `.github/workflows/ci.yml`): `format` (rustfmt check for th
 | The availability hook checks at start, refreshes on demand, and reports a failed check with its code | `rust` + `typescript` | `r_availability_wakes_only_on_change` | "availability checks at start and refreshes on demand"; "availability reports a failed check with its code" in `availability.test.tsx` |
 | The platform layers compile for their targets (Apple, Android, wasm) | `cross-check` clippy per target | no host tests; behavior is Platform only | none |
 | Both trees are format-clean and warning-free | `format`; `typescript` build with no warnings | — | — |
-| Every behaviour ships a test in both languages; status claims match CI (AGENTS.md) | these tables; claims are Done only for jobs that passed in the run above | — | — |
+| Every behaviour ships a test in both languages; status claims match CI (AGENTS.md) | these tables; claims are Done only for jobs that passed in the runs above | — | — |
 
 ## Error model
 

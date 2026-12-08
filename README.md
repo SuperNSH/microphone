@@ -1,6 +1,6 @@
 # nsh-microphone
 
-Record audio to a file or an in-memory stream from [Native Shell](https://nsh.dev) apps, in Rust and in TSX. Built for voice notes and live level meters, not speech-to-text. Behavior mirrors Flutter's [`record`](https://pub.dev/packages/record) and [react-native-audio-api](https://github.com/software-mansion/react-native-audio-api).
+Record audio to a file or an in-memory stream from [Native Shell](https://nsh.dev) apps, in Rust and in TSX. Built for voice notes and live level meters, not speech-to-text. The API follows Flutter's [`record`](https://pub.dev/packages/record) and [react-native-audio-api](https://github.com/software-mansion/react-native-audio-api) where they overlap; `docs/parity.md` lists every difference.
 
 What it does:
 
