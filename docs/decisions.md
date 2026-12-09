@@ -4,9 +4,9 @@ Each entry says what was chosen and why. `docs/parity.md` lists what each API do
 
 ## Decided
 
-### NSH 0.8.1
+### NSH 0.9.0
 
-The build targets NSH 0.8.1, the release CI installs (`NSH_VERSION: v0.8.1`). It moved from 0.7.1 to 0.8.0 on 2026-12-04, and to 0.8.1 with the root-layout move. The nsh-core, nsh-engine and nsh-testing versions were verified on crates.io. API names are read from the published `v0.8.1` sources; NSH's HEAD is never used as an API reference.
+The build targets NSH 0.9.0, the release CI installs (`NSH_VERSION: v0.9.0`). It moved from 0.7.1 to 0.8.0 on 2026-12-04, to 0.8.1 with the root-layout move, and to 0.9.0 on 2026-12-09. The nsh-core, nsh-engine and nsh-testing versions were verified on crates.io. API names are read from the published `v0.9.0` sources; NSH's HEAD is never used as an API reference.
 
 ### cpal on Windows and Linux, the AVAudioEngine tap on every Apple target
 
