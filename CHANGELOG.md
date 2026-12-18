@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.3.0] - 2026-12-18
+
+- Require NSH 0.10.0.
+
 ## [0.2.0] - 2026-12-09
 
 - Move the crate to the repository root and the TypeScript module to `tsx/`, with `examples/demo`, `examples/tsx-app` and `examples/rust-app`.
