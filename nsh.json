@@ -1,5 +1,5 @@
 {
-  "nsh": ">=0.10.1",
+  "nsh": ">=0.11.0",
   "exports": {
     "nsh-microphone": "tsx/index.ts",
     "nsh-microphone/rust": "tsx/rust.ts",
