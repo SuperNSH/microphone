@@ -51,7 +51,7 @@ Add the crate to `Cargo.toml`:
 
 ```toml
 [dependencies]
-nsh-microphone = "0.3"
+nsh-microphone = "0.4"
 ```
 
 ```rust
