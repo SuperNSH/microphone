@@ -74,6 +74,13 @@ jobs:
       - run: cargo clippy -p nsh-microphone --all-targets --all-features -- -D warnings
       - name: Test
         run: cargo test -p nsh-microphone --all-features --no-fail-fast
+      - name: Linux without the gstreamer feature, which must not link GStreamer
+        if: runner.os == 'Linux'
+        run: |
+          tree="$(cargo tree -p nsh-microphone -e normal)"
+          if grep -i gstreamer <<< "$tree"; then exit 1; fi
+          cargo clippy -p nsh-microphone --all-targets -- -D warnings
+          cargo test -p nsh-microphone --no-fail-fast
       - name: The Rust example, checked and tested
         working-directory: examples/rust-app
         run: |

@@ -61,6 +61,10 @@ pub(super) fn supported(encoder: Encoder) -> bool {
     choose(encoder).is_some()
 }
 
+pub(super) fn missing(_encoder: Encoder) -> Option<RecorderError> {
+    None
+}
+
 struct Pipeline {
     pipeline: gst::Pipeline,
     source: AppSrc,

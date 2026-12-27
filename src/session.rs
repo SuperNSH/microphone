@@ -2,6 +2,7 @@ use std::{
     future::ready,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     thread,
+    time::{Duration, Instant},
 };
 
 use tokio::sync::oneshot;
@@ -16,6 +17,28 @@ use crate::{
     wav::WavFile,
 };
 
+const CALM: Duration = Duration::from_secs(10);
+
+#[derive(Default)]
+pub(crate) struct Restarts {
+    count: u32,
+    last: Option<Instant>,
+}
+
+impl Restarts {
+    pub(crate) fn allow(&mut self, most: u32, now: Instant) -> bool {
+        if self
+            .last
+            .is_some_and(|last| now.duration_since(last) > CALM)
+        {
+            self.count = 0;
+        }
+        self.last = Some(now);
+        self.count = self.count.saturating_add(1);
+        self.count <= most
+    }
+}
+
 pub(crate) trait Input: Send {
     fn pause(&mut self) -> Result<(), RecorderError>;
     fn resume(&mut self) -> Result<(), RecorderError>;
@@ -29,6 +52,9 @@ pub(crate) trait Platform: Send + Sync + 'static {
     fn list_input_devices(&self) -> Answer<'_, Vec<InputDevice>>;
     fn is_encoder_supported(&self, encoder: Encoder) -> Answer<'_, bool>;
     fn encoder(&self, config: &RecordConfig) -> Result<OpenEncoder, RecorderError>;
+    fn missing(&self, _encoder: Encoder) -> Option<RecorderError> {
+        None
+    }
     fn input(
         &self,
         config: &RecordConfig,
@@ -170,7 +196,10 @@ impl<P: Platform> Backend for Session<P> {
     fn supports<'a>(&'a self, config: &'a RecordConfig) -> Answer<'a, bool> {
         match config.output {
             Output::Stream => Box::pin(ready(Ok(true))),
-            Output::File { .. } => self.is_encoder_supported(config.encoder),
+            Output::File { .. } => match self.platform.missing(config.encoder) {
+                Some(error) => Box::pin(ready(Err(error))),
+                None => self.is_encoder_supported(config.encoder),
+            },
         }
     }
 
@@ -224,5 +253,77 @@ impl<P: Platform> Backend for Session<P> {
     fn dispose(&self) -> Answer<'_, ()> {
         let _ = self.discard();
         Box::pin(ready(Ok(())))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::recorder::Recorder;
+
+    struct Lacking;
+
+    impl Platform for Lacking {
+        fn check_permissions(&self) -> Answer<'_, PermissionState> {
+            Box::pin(ready(Ok(PermissionState::Granted)))
+        }
+
+        fn request_permissions(&self) -> Answer<'_, PermissionState> {
+            self.check_permissions()
+        }
+
+        fn list_input_devices(&self) -> Answer<'_, Vec<InputDevice>> {
+            Box::pin(ready(Ok(Vec::new())))
+        }
+
+        fn is_encoder_supported(&self, _encoder: Encoder) -> Answer<'_, bool> {
+            Box::pin(ready(Ok(false)))
+        }
+
+        fn encoder(&self, _config: &RecordConfig) -> Result<OpenEncoder, RecorderError> {
+            Err(refused(ErrorKind::FormatNotSupported))
+        }
+
+        fn missing(&self, _encoder: Encoder) -> Option<RecorderError> {
+            Some(RecorderError::with_message(
+                ErrorKind::FormatNotSupported,
+                "Turn the codec on.",
+            ))
+        }
+
+        fn input(
+            &self,
+            _config: &RecordConfig,
+            _take: Arc<Take>,
+        ) -> Result<Box<dyn Input>, RecorderError> {
+            Err(refused(ErrorKind::NotAvailable))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_missing_part_is_named_when_a_file_is_started() {
+        let recorder = Recorder::with_backend(Session::new(Lacking));
+        let config = RecordConfig {
+            output: Output::File {
+                path: std::env::temp_dir()
+                    .join("nsh-microphone-lacking.m4a")
+                    .to_string_lossy()
+                    .into_owned(),
+            },
+            ..RecordConfig::default()
+        };
+        let error = recorder.start(&config, Arc::new(|_| {})).await.unwrap_err();
+        assert_eq!(error.code(), "ERR_MICROPHONE_FORMAT_NOT_SUPPORTED");
+        assert_eq!(error.to_string(), "Turn the codec on.");
+    }
+
+    #[test]
+    fn restarts_are_counted_until_a_calm_stretch() {
+        let start = Instant::now();
+        let mut restarts = Restarts::default();
+        assert!(restarts.allow(2, start));
+        assert!(restarts.allow(2, start + Duration::from_secs(1)));
+        assert!(!restarts.allow(2, start + Duration::from_secs(2)));
+        assert!(restarts.allow(2, start + Duration::from_secs(13)));
     }
 }

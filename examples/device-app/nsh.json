@@ -6,6 +6,6 @@
   "entry": "App.tsx",
   "capabilities": { "fs": { "read": ["${dataDir}"] } },
   "dependencies": {
-    "nsh-microphone": { "path": "../..", "features": ["background"] }
+    "nsh-microphone": { "path": "../..", "features": ["background", "gstreamer"] }
   }
 }

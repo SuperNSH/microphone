@@ -168,6 +168,8 @@ async fn every_supported_encoder_writes_its_container() {
             "pcm16bits",
             "wav",
         ]
+    } else if cfg!(all(target_os = "linux", not(feature = "gstreamer"))) {
+        &["pcm16bits", "wav"]
     } else {
         &["aacLc", "flac", "opus", "pcm16bits", "vorbis", "wav"]
     };
