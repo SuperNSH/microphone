@@ -202,13 +202,18 @@ async function captureChecks() {
     });
   }
 
+  await check("a background recording starts and stops", async () => {
+    const take = await record({ background: true, encoder: "wav", output: { kind: "file", path: "background.wav" } }, 1200);
+    expect((take.durationMs ?? 0) >= 500, `duration ${take.durationMs}`);
+  });
+
   await check("a listed device can be chosen", async () => {
-    const take = await record({ deviceId: firstDevice } as RecordConfig, 800);
+    const take = await record({ deviceId: firstDevice }, 800);
     expect((take.durationMs ?? 0) >= 300, `duration ${take.durationMs}`);
   });
 
   await check("an unknown device is refused", async () => {
-    const code = await refusal({ deviceId: "no-such-device" } as RecordConfig);
+    const code = await refusal({ deviceId: "no-such-device" });
     expect(code === "ERR_MICROPHONE_NOT_AVAILABLE", code);
   });
 

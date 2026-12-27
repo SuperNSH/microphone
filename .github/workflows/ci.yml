@@ -103,6 +103,7 @@ jobs:
           max-size: 2GiB
           save-cache: ${{ github.ref == 'refs/heads/master' }}
           pr-comment: false
+      - run: scripts/check-jar.sh
       - run: scripts/publish-crates.sh verify
       - name: Install NSH
         run: |
