@@ -49,15 +49,27 @@ fn uid(port: &AVAudioSessionPortDescription) -> String {
 }
 
 pub(super) fn list() -> Result<Vec<InputDevice>, RecorderError> {
+    // SAFETY: property reads on the shared session.
+    let (category, mode, options) = unsafe {
+        let session = AVAudioSession::sharedInstance();
+        (
+            session.category(),
+            session.mode(),
+            session.categoryOptions(),
+        )
+    };
     let session = configure()?;
-    Ok(ports(&session)
+    let devices = ports(&session)
         .iter()
         .map(|port| InputDevice {
             id: uid(port),
             // SAFETY: a property read on a live port.
             label: Some(unsafe { port.portName() }.to_string()),
         })
-        .collect())
+        .collect();
+    // SAFETY: the values the session itself reported before it was configured.
+    let _ = unsafe { session.setCategory_mode_options_error(&category, &mode, options) };
+    Ok(devices)
 }
 
 pub(super) fn activate(device: Option<&str>) -> Result<(), RecorderError> {
@@ -95,4 +107,26 @@ pub(super) fn records_in_background() -> bool {
     let audio: &AnyObject = &audio;
     // SAFETY: `containsObject:` takes any object and answers a BOOL.
     unsafe { msg_send![&*modes, containsObject: audio] }
+}
+
+#[cfg(test)]
+mod tests {
+    use objc2_avf_audio::AVAudioSessionCategoryAmbient;
+
+    use super::*;
+
+    #[test]
+    fn listing_devices_leaves_the_category_of_the_app() {
+        // SAFETY: the framework's own constant, set on the shared session.
+        let (session, ambient) = unsafe {
+            let session = AVAudioSession::sharedInstance();
+            let ambient = AVAudioSessionCategoryAmbient.unwrap();
+            session.setCategory_error(ambient).unwrap();
+            (session, ambient)
+        };
+        list().unwrap();
+        // SAFETY: a property read on the shared session.
+        let category = unsafe { session.category() };
+        assert_eq!(category.to_string(), ambient.to_string());
+    }
 }

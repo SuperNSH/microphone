@@ -2,7 +2,7 @@ use std::{
     str::FromStr,
     sync::{Arc, Mutex, MutexGuard, PoisonError, Weak},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use cpal::{
@@ -13,7 +13,7 @@ use cpal::{
 use crate::{
     error::{ErrorKind, RecorderError},
     options::InputDevice,
-    session::Input,
+    session::{Input, Restarts},
     take::Take,
 };
 
@@ -79,7 +79,7 @@ struct Slot {
     stream: Option<Stream>,
     closed: bool,
     paused: bool,
-    reopened: u32,
+    reopened: Restarts,
 }
 
 struct Source {
@@ -144,11 +144,10 @@ impl Source {
             return;
         }
         slot.stream = None;
-        slot.reopened += 1;
-        let opened = if slot.reopened > MOST_REOPENS {
-            Err(RecorderError::new(ErrorKind::NotAvailable))
-        } else {
+        let opened = if slot.reopened.allow(MOST_REOPENS, Instant::now()) {
             self.open()
+        } else {
+            Err(RecorderError::new(ErrorKind::NotAvailable))
         };
         match opened {
             Ok(stream) => {
@@ -224,7 +223,7 @@ pub(crate) fn open(wanted: Option<&str>, take: Arc<Take>) -> Result<Box<dyn Inpu
             stream: None,
             closed: false,
             paused: false,
-            reopened: 0,
+            reopened: Restarts::default(),
         }),
     });
     let stream = source.open()?;

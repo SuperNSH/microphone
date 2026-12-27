@@ -11,7 +11,7 @@ use std::{
     },
     task::Poll,
     thread::{self, JoinHandle},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use jni::{
@@ -25,7 +25,7 @@ use nsh::permissions::{self, Permission, PermissionError};
 use crate::{
     error::{ErrorKind, RecorderError},
     options::{Encoder, InputDevice, PermissionState, RecordConfig},
-    session::{Answer, Input, Platform, off_thread},
+    session::{Answer, Input, Platform, Restarts, off_thread},
     take::{OpenEncoder, Take},
 };
 
@@ -450,7 +450,8 @@ fn capture(
     opened: &mpsc::Sender<Result<(), RecorderError>>,
 ) -> Result<(), RecorderError> {
     let channels = request.channels.clamp(1, 2);
-    for _ in 0..=MOST_REOPENS {
+    let mut reopened = Restarts::default();
+    loop {
         let mut microphone = open_microphone(env, request.rate, request.channels, request.device)?;
         let _ = opened.send(Ok(()));
         let read = read_until_stopped(env, &mut microphone, flags, take, channels);
@@ -458,8 +459,10 @@ fn capture(
         if let Read::Stopped = read? {
             return Ok(());
         }
+        if !reopened.allow(MOST_REOPENS, Instant::now()) {
+            return Err(RecorderError::new(ErrorKind::NotAvailable));
+        }
     }
-    Err(RecorderError::new(ErrorKind::NotAvailable))
 }
 
 struct AudioInput {

@@ -2,9 +2,10 @@ use std::{
     ptr::NonNull,
     sync::{Arc, Mutex, MutexGuard, PoisonError, Weak},
     thread,
+    time::Instant,
 };
 
-use block2::RcBlock;
+use block2::{Block, RcBlock};
 use objc2::{class, msg_send, rc::Retained, runtime::AnyObject, runtime::Bool, sel};
 use objc2_avf_audio::{
     AVAudioEngine, AVAudioEngineConfigurationChangeNotification, AVAudioFormat, AVAudioFrameCount,
@@ -19,7 +20,7 @@ use super::session;
 use crate::{
     error::{ErrorKind, RecorderError},
     options::RecordConfig,
-    session::Input,
+    session::{Input, Restarts},
     take::Take,
 };
 
@@ -72,11 +73,12 @@ impl Drop for Observer {
     }
 }
 
-fn install_tap(
-    node: &AVAudioNode,
+type Tap = Block<dyn Fn(NonNull<AVAudioPCMBuffer>, NonNull<AVAudioTime>)>;
+
+fn tap_block(
     format: &AVAudioFormat,
     take: Arc<Take>,
-) -> Result<(), RecorderError> {
+) -> RcBlock<dyn Fn(NonNull<AVAudioPCMBuffer>, NonNull<AVAudioTime>)> {
     // SAFETY: property reads on a live format.
     let (rate, channels, interleaved) = unsafe {
         (
@@ -86,49 +88,69 @@ fn install_tap(
         )
     };
     let channels = u16::try_from(channels).unwrap_or(u16::MAX);
-    let block = RcBlock::new(
+    RcBlock::new(
         move |buffer: NonNull<AVAudioPCMBuffer>, _when: NonNull<AVAudioTime>| {
             // SAFETY: the engine passes a live buffer for the duration of the call.
             let samples = interleaved_samples(unsafe { buffer.as_ref() }, channels, interleaved);
             take.push(&samples, rate.round() as u32, channels);
         },
-    );
+    )
+}
+
+fn install_tap(
+    node: &AVAudioNode,
+    format: &AVAudioFormat,
+    take: Arc<Take>,
+) -> Result<(), RecorderError> {
+    let block = tap_block(format, take);
     let with_error = sel!(installTapOnBus:bufferSize:format:error:block:);
     // SAFETY: a plain NSObject query.
     let checked: Bool = unsafe { msg_send![node, respondsToSelector: with_error] };
     if checked.as_bool() {
-        let mut error: *mut NSError = std::ptr::null_mut();
-        // SAFETY: the selector returns BOOL, and the block matches AVAudioNodeTapBlock.
-        let installed: Bool = unsafe {
-            msg_send![
-                node,
-                installTapOnBus: BUS,
-                bufferSize: TAP_FRAMES,
-                format: format,
-                error: &mut error as *mut *mut NSError,
-                block: &*block
-            ]
-        };
-        if installed.as_bool() {
-            return Ok(());
-        }
-        // SAFETY: the engine leaves null or an autoreleased NSError here.
-        Err(match unsafe { error.as_ref() } {
-            Some(error) => refused(error),
-            None => RecorderError::new(ErrorKind::Backend),
-        })
+        install_tap_reporting(node, format, &block)
     } else {
-        // SAFETY: the selector and block signature match AVAudioNodeTapBlock.
-        unsafe {
-            let _: () = msg_send![
-                node,
-                installTapOnBus: BUS,
-                bufferSize: TAP_FRAMES,
-                format: format,
-                usingBlock: &*block
-            ];
-        }
+        install_tap_before_27(node, format, &block);
         Ok(())
+    }
+}
+
+fn install_tap_reporting(
+    node: &AVAudioNode,
+    format: &AVAudioFormat,
+    block: &Tap,
+) -> Result<(), RecorderError> {
+    let mut error: *mut NSError = std::ptr::null_mut();
+    // SAFETY: the selector returns BOOL, and the block matches AVAudioNodeTapBlock.
+    let installed: Bool = unsafe {
+        msg_send![
+            node,
+            installTapOnBus: BUS,
+            bufferSize: TAP_FRAMES,
+            format: format,
+            error: &mut error as *mut *mut NSError,
+            block: block
+        ]
+    };
+    if installed.as_bool() {
+        return Ok(());
+    }
+    // SAFETY: the engine leaves null or an autoreleased NSError here.
+    Err(match unsafe { error.as_ref() } {
+        Some(error) => refused(error),
+        None => RecorderError::new(ErrorKind::Backend),
+    })
+}
+
+fn install_tap_before_27(node: &AVAudioNode, format: &AVAudioFormat, block: &Tap) {
+    // SAFETY: the selector and block signature match AVAudioNodeTapBlock.
+    unsafe {
+        let _: () = msg_send![
+            node,
+            installTapOnBus: BUS,
+            bufferSize: TAP_FRAMES,
+            format: format,
+            block: block
+        ];
     }
 }
 
@@ -184,7 +206,7 @@ struct State {
     paused: bool,
     stale: bool,
     closed: bool,
-    rebuilds: u32,
+    rebuilds: Restarts,
 }
 
 struct Source {
@@ -237,8 +259,7 @@ impl Source {
 
     fn rebuild(self: &Arc<Self>, state: &mut State) -> Result<(), RecorderError> {
         state.graph = None;
-        state.rebuilds += 1;
-        if state.rebuilds > MOST_REBUILDS {
+        if !state.rebuilds.allow(MOST_REBUILDS, Instant::now()) {
             return Err(RecorderError::new(ErrorKind::NotAvailable));
         }
         state.graph = Some(self.build()?);
@@ -302,7 +323,11 @@ fn on_interruption(source: &Weak<Source>, note: &AnyObject) {
         msg_send![&*value, unsignedIntegerValue]
     };
     if kind == AVAudioSessionInterruptionType::Began.0 {
-        source.state().stale = true;
+        {
+            let mut state = source.state();
+            state.stale = true;
+            state.paused = true;
+        }
         source.take.interrupt();
     }
 }
@@ -335,7 +360,7 @@ impl Input for Capture {
                 // SAFETY: the paused engine still has its tap.
                 .is_some_and(|graph| unsafe { graph.engine.startAndReturnError() }.is_ok());
         if !restarted {
-            state.rebuilds = 0;
+            state.rebuilds = Restarts::default();
             self.source.rebuild(&mut state)?;
         }
         state.paused = false;
@@ -372,7 +397,7 @@ pub(super) fn open(
             paused: false,
             stale: false,
             closed: false,
-            rebuilds: 0,
+            rebuilds: Restarts::default(),
         }),
     });
     #[cfg_attr(target_os = "macos", allow(unused_mut))]
@@ -402,16 +427,18 @@ mod tests {
     use super::*;
     use crate::options::Output;
 
-    #[test]
-    fn a_tap_installs_on_a_mixer_node() {
-        let take = Take::new(
+    fn stream_take() -> Arc<Take> {
+        Take::new(
             &RecordConfig {
                 output: Output::Stream,
                 ..RecordConfig::default()
             },
             Arc::new(|_| {}),
             Arc::new(|_| {}),
-        );
+        )
+    }
+
+    fn with_mixer(install: impl FnOnce(&AVAudioNode, &AVAudioFormat)) {
         // SAFETY: an engine with one attached mixer, which needs no microphone.
         let (engine, mixer) = unsafe {
             let engine = AVAudioEngine::new();
@@ -421,11 +448,62 @@ mod tests {
         };
         // SAFETY: the mixer is attached to the engine.
         let format = unsafe { mixer.outputFormatForBus(BUS) };
-        install_tap(&mixer, &format, take).unwrap();
+        install(&mixer, &format);
         // SAFETY: the tap was installed on this bus above.
         unsafe {
             mixer.removeTapOnBus(BUS);
             engine.stop();
         }
+    }
+
+    #[test]
+    fn a_tap_installs_on_a_mixer_node() {
+        with_mixer(|node, format| install_tap(node, format, stream_take()).unwrap());
+    }
+
+    #[test]
+    fn the_tap_of_systems_before_27_installs() {
+        with_mixer(|node, format| {
+            install_tap_before_27(node, format, &tap_block(format, stream_take()));
+        });
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn an_interruption_leaves_the_source_paused() {
+        use objc2_avf_audio::{AVAudioSessionInterruptionType, AVAudioSessionInterruptionTypeKey};
+
+        let source = Arc::new(Source {
+            device: None,
+            take: stream_take(),
+            state: Mutex::new(State {
+                graph: None,
+                paused: false,
+                stale: false,
+                closed: false,
+                rebuilds: Restarts::default(),
+            }),
+        });
+        // SAFETY: an extern constant of the framework.
+        let key = unsafe { AVAudioSessionInterruptionTypeKey }.unwrap();
+        let name = NSString::from_str("nsh-microphone-test");
+        // SAFETY: class methods that build a number, a dictionary and a notification.
+        let note: Retained<AnyObject> = unsafe {
+            let began: Retained<AnyObject> = msg_send![
+                class!(NSNumber),
+                numberWithUnsignedInteger: AVAudioSessionInterruptionType::Began.0
+            ];
+            let info: Retained<AnyObject> =
+                msg_send![class!(NSDictionary), dictionaryWithObject: &*began, forKey: key];
+            msg_send![
+                class!(NSNotification),
+                notificationWithName: &*name,
+                object: Option::<&AnyObject>::None,
+                userInfo: &*info
+            ]
+        };
+        on_interruption(&Arc::downgrade(&source), &note);
+        let state = source.state();
+        assert!(state.paused && state.stale);
     }
 }
