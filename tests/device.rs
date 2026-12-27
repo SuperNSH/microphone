@@ -1,7 +1,7 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
@@ -42,7 +42,7 @@ fn scratch(name: &str) -> PathBuf {
     path
 }
 
-fn file(encoder: Encoder, path: &PathBuf) -> RecordConfig {
+fn file(encoder: Encoder, path: &Path) -> RecordConfig {
     let mut config = RecordConfig::default();
     config.encoder = encoder;
     config.output = Output::File {

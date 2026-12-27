@@ -261,7 +261,7 @@ impl MediaEncoder {
     fn create(env: &mut Env<'_>, path: &Path, profile: &Profile) -> Result<Self, RecorderError> {
         let sink = match profile.muxer {
             Some(kind) => {
-                let path: JObject<'_> = JString::from_str(env, &path.to_string_lossy())?.into();
+                let path: JObject<'_> = JString::from_str(env, path.to_string_lossy())?.into();
                 let muxer = env.new_object(
                     jni_str!("android/media/MediaMuxer"),
                     jni_sig!("(Ljava/lang/String;I)V"),

@@ -375,6 +375,7 @@ pub(super) fn open(
             rebuilds: 0,
         }),
     });
+    #[cfg_attr(target_os = "macos", allow(unused_mut))]
     let mut capture = Capture {
         source: Arc::clone(&source),
         #[cfg(not(target_os = "macos"))]

@@ -1,5 +1,5 @@
 import { mount, platform, signal, Text, View } from "nsh";
-import { readFile } from "nsh/fs";
+import { readFile } from "fs/promises";
 import { asRecorderError, Recorder, type AudioChunk, type Encoder, type RecordConfig } from "nsh-microphone";
 
 const lines = signal<string[]>([]);
