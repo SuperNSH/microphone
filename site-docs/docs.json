@@ -1,0 +1,111 @@
+{
+  "$schema": "https://supernsh.dev/schemas/site-docs.v1.json",
+  "slug": "microphone",
+  "name": "nsh-microphone",
+  "shortName": "Microphone",
+  "tagline": "Record WAV files or PCM streams with level metering from Native Shell Rust and TSX apps.",
+  "surface": "Rust + TSX",
+  "install": {
+    "tsx": "nsh add nsh-microphone",
+    "rust": "cargo add nsh-microphone"
+  },
+  "targets": [
+    "macOS",
+    "iOS",
+    "Android",
+    "Windows",
+    "Linux"
+  ],
+  "features": [
+    {
+      "title": "WAV or PCM stream",
+      "body": "Write a WAV file, or receive 16-bit PCM chunks while recording. Compressed encoders are not supported yet."
+    },
+    {
+      "title": "Live levels",
+      "body": "Read average and peak amplitude, or subscribe at an interval of 10 ms or more."
+    },
+    {
+      "title": "One state machine",
+      "body": "Start, pause, resume, stop and cancel behave the same in Rust and TSX, with shared ERR_MICROPHONE_* codes."
+    },
+    {
+      "title": "Permissions declared",
+      "body": "The crate declares the Apple usage string and audio-input entitlement and the Android RECORD_AUDIO permission."
+    },
+    {
+      "title": "Test backends",
+      "body": "FakeBackend in Rust and memoryBackend() in TSX script permissions, chunks and failures."
+    }
+  ],
+  "examples": [
+    {
+      "label": "TSX",
+      "file": "snippets/hero.tsx",
+      "displayFile": "src/screens/voice-note.tsx",
+      "lang": "typescript"
+    },
+    {
+      "label": "Rust",
+      "file": "snippets/hero.rs",
+      "displayFile": "src/voice_note.rs",
+      "lang": "rust"
+    }
+  ],
+  "groups": [
+    {
+      "label": "Getting Started",
+      "tab": "get-started",
+      "items": [
+        {
+          "slug": "overview",
+          "file": "overview.md",
+          "title": "Overview & Installation",
+          "lang": "both"
+        }
+      ]
+    },
+    {
+      "label": "Guides",
+      "tab": "guides",
+      "items": [
+        {
+          "slug": "guides/recording",
+          "file": "guides/recording.md",
+          "title": "Recording",
+          "lang": "both"
+        },
+        {
+          "slug": "guides/streaming-and-levels",
+          "file": "guides/streaming-and-levels.md",
+          "title": "Streaming and Levels",
+          "lang": "both"
+        }
+      ]
+    },
+    {
+      "label": "Examples",
+      "tab": "examples",
+      "items": [
+        {
+          "slug": "examples/basic",
+          "file": "examples/basic.md",
+          "title": "Voice Note Screen",
+          "lang": "tsx"
+        }
+      ]
+    },
+    {
+      "label": "API Reference",
+      "tab": "api",
+      "items": [
+        {
+          "slug": "api/rust-and-tsx",
+          "file": "api/rust-and-tsx.md",
+          "title": "Rust & TSX API",
+          "lang": "both"
+        }
+      ]
+    }
+  ]
+}
