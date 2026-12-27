@@ -1,0 +1,251 @@
+use std::{
+    str::FromStr,
+    sync::{Arc, Mutex, MutexGuard, PoisonError, Weak},
+    thread,
+    time::Duration,
+};
+
+use cpal::{
+    Device, DeviceId, InputCallbackInfo, SampleFormat, Stream,
+    traits::{DeviceTrait, HostTrait, StreamTrait},
+};
+
+use crate::{
+    error::{ErrorKind, RecorderError},
+    options::InputDevice,
+    session::Input,
+    take::Take,
+};
+
+const OPEN_WINDOW: Duration = Duration::from_secs(5);
+const MOST_REOPENS: u32 = 5;
+
+const ACCESS_DENIED: &str = "(os error -2147024891)";
+
+pub(crate) fn map_error(error: cpal::Error) -> RecorderError {
+    if error
+        .message()
+        .is_some_and(|message| message.contains(ACCESS_DENIED))
+    {
+        return RecorderError::new(ErrorKind::PermissionDenied);
+    }
+    match error.kind() {
+        cpal::ErrorKind::DeviceNotAvailable | cpal::ErrorKind::HostUnavailable => {
+            RecorderError::new(ErrorKind::NotAvailable)
+        }
+        cpal::ErrorKind::PermissionDenied => RecorderError::new(ErrorKind::PermissionDenied),
+        cpal::ErrorKind::UnsupportedConfig => RecorderError::new(ErrorKind::FormatNotSupported),
+        cpal::ErrorKind::InvalidInput => RecorderError::new(ErrorKind::InvalidArgument),
+        _ => RecorderError::new(ErrorKind::Backend),
+    }
+}
+
+pub(crate) fn list() -> Result<Vec<InputDevice>, RecorderError> {
+    let host = cpal::default_host();
+    let default = host.default_input_device().and_then(|d| d.id().ok());
+    let mut found: Vec<(bool, InputDevice)> = host
+        .input_devices()
+        .map_err(map_error)?
+        .filter_map(|device| {
+            let id = device.id().ok()?;
+            let label = device.description().ok().map(|d| d.name().to_owned());
+            let other = Some(&id) != default.as_ref();
+            Some((
+                other,
+                InputDevice {
+                    id: id.to_string(),
+                    label,
+                },
+            ))
+        })
+        .collect();
+    found.sort_by_key(|(other, _)| *other);
+    Ok(found.into_iter().map(|(_, device)| device).collect())
+}
+
+fn device(wanted: Option<&str>) -> Result<Device, RecorderError> {
+    let host = cpal::default_host();
+    let found = match wanted {
+        Some(id) => DeviceId::from_str(id)
+            .ok()
+            .and_then(|id| host.device_by_id(&id))
+            .filter(DeviceTrait::supports_input),
+        None => host.default_input_device(),
+    };
+    found.ok_or_else(|| RecorderError::new(ErrorKind::NotAvailable))
+}
+
+struct Slot {
+    stream: Option<Stream>,
+    closed: bool,
+    paused: bool,
+    reopened: u32,
+}
+
+struct Source {
+    wanted: Option<String>,
+    take: Arc<Take>,
+    slot: Mutex<Slot>,
+}
+
+impl Source {
+    fn slot(&self) -> MutexGuard<'_, Slot> {
+        self.slot.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn open(self: &Arc<Self>) -> Result<Stream, RecorderError> {
+        let device = device(self.wanted.as_deref())?;
+        let native = device.default_input_config().map_err(map_error)?;
+        match native.sample_format() {
+            SampleFormat::F32 => self.build::<f32>(&device, &native, |value| value),
+            SampleFormat::I16 => {
+                self.build::<i16>(&device, &native, |value| f32::from(value) / 32768.0)
+            }
+            SampleFormat::U16 => self.build::<u16>(&device, &native, |value| {
+                (f32::from(value) - 32768.0) / 32768.0
+            }),
+            SampleFormat::I32 => {
+                self.build::<i32>(&device, &native, |value| value as f32 / 2_147_483_648.0)
+            }
+            _ => Err(RecorderError::new(ErrorKind::FormatNotSupported)),
+        }
+    }
+
+    fn build<T>(
+        self: &Arc<Self>,
+        device: &Device,
+        native: &cpal::SupportedStreamConfig,
+        to_float: fn(T) -> f32,
+    ) -> Result<Stream, RecorderError>
+    where
+        T: cpal::SizedSample + 'static,
+    {
+        let (rate, channels) = (native.sample_rate(), native.channels());
+        let take = Arc::clone(&self.take);
+        let source = Arc::downgrade(self);
+        let stream = device
+            .build_input_stream::<T, _, _>(
+                native.config(),
+                move |data: &[T], _info: &InputCallbackInfo| {
+                    let samples: Vec<f32> = data.iter().map(|value| to_float(*value)).collect();
+                    take.push(&samples, rate, channels);
+                },
+                move |error: cpal::Error| failed(&source, error),
+                Some(OPEN_WINDOW),
+            )
+            .map_err(map_error)?;
+        stream.play().map_err(map_error)?;
+        Ok(stream)
+    }
+
+    fn reopen(self: &Arc<Self>) {
+        let mut slot = self.slot();
+        if slot.closed {
+            return;
+        }
+        slot.stream = None;
+        slot.reopened += 1;
+        let opened = if slot.reopened > MOST_REOPENS {
+            Err(RecorderError::new(ErrorKind::NotAvailable))
+        } else {
+            self.open()
+        };
+        match opened {
+            Ok(stream) => {
+                if slot.paused {
+                    let _ = stream.pause();
+                }
+                slot.stream = Some(stream);
+            }
+            Err(error) => {
+                drop(slot);
+                self.take.fail(error);
+            }
+        }
+    }
+}
+
+fn failed(source: &Weak<Source>, error: cpal::Error) {
+    let Some(source) = source.upgrade() else {
+        return;
+    };
+    match error.kind() {
+        cpal::ErrorKind::Xrun
+        | cpal::ErrorKind::DeviceChanged
+        | cpal::ErrorKind::RealtimeDenied => {}
+        cpal::ErrorKind::StreamInvalidated | cpal::ErrorKind::DeviceNotAvailable => {
+            let spawned = thread::Builder::new()
+                .name("nsh-microphone-reopen".to_owned())
+                .spawn(move || source.reopen());
+            drop(spawned);
+        }
+        _ => source.take.fail(map_error(error)),
+    }
+}
+
+struct CpalInput(Arc<Source>);
+
+impl Input for CpalInput {
+    fn pause(&mut self) -> Result<(), RecorderError> {
+        let mut slot = self.0.slot();
+        if let Some(stream) = &slot.stream {
+            stream.pause().map_err(map_error)?;
+        }
+        slot.paused = true;
+        Ok(())
+    }
+
+    fn resume(&mut self) -> Result<(), RecorderError> {
+        let mut slot = self.0.slot();
+        if let Some(stream) = &slot.stream {
+            stream.play().map_err(map_error)?;
+        }
+        slot.paused = false;
+        Ok(())
+    }
+}
+
+impl Drop for CpalInput {
+    fn drop(&mut self) {
+        let stream = {
+            let mut slot = self.0.slot();
+            slot.closed = true;
+            slot.stream.take()
+        };
+        drop(stream);
+    }
+}
+
+pub(crate) fn open(wanted: Option<&str>, take: Arc<Take>) -> Result<Box<dyn Input>, RecorderError> {
+    let source = Arc::new(Source {
+        wanted: wanted.map(str::to_owned),
+        take,
+        slot: Mutex::new(Slot {
+            stream: None,
+            closed: false,
+            paused: false,
+            reopened: 0,
+        }),
+    });
+    let stream = source.open()?;
+    source.slot().stream = Some(stream);
+    Ok(Box::new(CpalInput(source)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_access_denial_from_windows_is_a_refused_permission() {
+        let denied = cpal::Error::with_message(
+            cpal::ErrorKind::BackendError,
+            "Access is denied. (os error -2147024891)",
+        );
+        assert_eq!(map_error(denied).kind(), ErrorKind::PermissionDenied);
+        assert_eq!(
+            map_error(cpal::Error::new(cpal::ErrorKind::BackendError)).kind(),
+            ErrorKind::Backend
+        );
+    }
+}
