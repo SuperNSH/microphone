@@ -20,6 +20,8 @@ export interface RecordConfig {
   bitRate?: number;
   encoder?: Encoder;
   output?: Output;
+  deviceId?: string;
+  background?: boolean;
 }
 
 export interface InputDevice {

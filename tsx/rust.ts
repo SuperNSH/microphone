@@ -1,5 +1,5 @@
 import { NativeRecorder, type NativeRecordConfig } from "nsh-microphone/native";
-import type { ChunkSink, RecorderBackend } from "./backend";
+import type { ChunkSink, EventSink, RecorderBackend } from "./backend";
 import { asRecorderError, recorderError } from "./errors";
 import type { Amplitude, Encoder, InputDevice, PermissionState, RecordConfig, StoppedRecording } from "./options";
 
@@ -14,12 +14,15 @@ function nativeConfig(config: RecordConfig): NativeRecordConfig {
   if (config.bitRate !== undefined) native.bitRate = config.bitRate;
   if (config.encoder !== undefined) native.encoder = config.encoder;
   if (config.output?.kind === "file") native.path = config.output.path;
+  if (config.deviceId !== undefined) native.deviceId = config.deviceId;
+  if (config.background !== undefined) native.background = config.background;
   return native;
 }
 
 class RustBackend implements RecorderBackend {
   private readonly native = new NativeRecorder();
   private stopChunks: (() => void) | null = null;
+  private stopEvents: (() => void) | null = null;
 
   checkPermissions(): Promise<PermissionState> {
     return this.settle(async () => (await this.native.checkPermissions()) as PermissionState);
@@ -40,9 +43,18 @@ class RustBackend implements RecorderBackend {
     return this.settle(() => this.native.isEncoderSupported(encoder));
   }
 
-  start(config: RecordConfig, sink: ChunkSink): Promise<void> {
+  start(config: RecordConfig, sink: ChunkSink, events?: EventSink): Promise<void> {
     return this.settle(async () => {
-      this.endChunks();
+      this.endListeners();
+      if (events !== undefined) {
+        this.stopEvents = this.native.onEvent((event) =>
+          events(
+            event.kind === "interrupted"
+              ? { kind: "interrupted" }
+              : { kind: "failed", error: asRecorderError(event) },
+          ),
+        );
+      }
       if ((config.output?.kind ?? "stream") === "stream") {
         this.stopChunks = this.native.onChunk((chunk) =>
           sink({ data: Int16Array.from(chunk.data), sampleRate: chunk.sampleRate, channels: chunk.channels }),
@@ -51,7 +63,7 @@ class RustBackend implements RecorderBackend {
       try {
         await this.native.start(nativeConfig(config));
       } catch (error) {
-        this.endChunks();
+        this.endListeners();
         throw error;
       }
     });
@@ -72,7 +84,7 @@ class RustBackend implements RecorderBackend {
   stop(): Promise<StoppedRecording> {
     return this.settle(async () => {
       const stopped = await this.native.stop();
-      this.endChunks();
+      this.endListeners();
       return { path: stopped.path ?? null, durationMs: stopped.durationMs ?? null };
     });
   }
@@ -82,7 +94,7 @@ class RustBackend implements RecorderBackend {
       try {
         await this.native.cancel();
       } finally {
-        this.endChunks();
+        this.endListeners();
       }
     });
   }
@@ -92,15 +104,18 @@ class RustBackend implements RecorderBackend {
       try {
         await this.native.release();
       } finally {
-        this.endChunks();
+        this.endListeners();
       }
     });
   }
 
-  private endChunks(): void {
-    const stop = this.stopChunks;
+  private endListeners(): void {
+    const chunks = this.stopChunks;
+    const events = this.stopEvents;
     this.stopChunks = null;
-    stop?.();
+    this.stopEvents = null;
+    chunks?.();
+    events?.();
   }
 
   private async settle<T>(operation: () => Promise<T>): Promise<T> {

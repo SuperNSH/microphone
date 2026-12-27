@@ -1,4 +1,4 @@
-import type { ChunkSink, RecorderBackend } from "./backend";
+import type { ChunkSink, EventSink, RecorderBackend } from "./backend";
 import { recorderError, type RecorderErrorCode } from "./errors";
 import type { Amplitude, AudioChunk, Encoder, InputDevice, PermissionState, RecordConfig, StoppedRecording } from "./options";
 
@@ -15,6 +15,8 @@ export interface MemoryRecorder extends RecorderBackend {
   finishStop(result: StoppedRecording | RecorderErrorCode): boolean;
   setAmplitude(level: Amplitude): void;
   pushChunk(chunk: AudioChunk): boolean;
+  interrupt(): boolean;
+  fail(code: RecorderErrorCode): boolean;
   recording(): boolean;
   lastConfig(): RecordConfig | undefined;
   starts(): number;
@@ -35,6 +37,7 @@ export function memoryBackend(config: MemoryRecorderConfig = {}): MemoryRecorder
   let holdArmed = false;
   let heldStop: ((result: StoppedRecording | RecorderErrorCode) => void) | null = null;
   let sink: ChunkSink | null = null;
+  let events: EventSink | null = null;
   let running = false;
   let paused = false;
   let last: RecordConfig | undefined;
@@ -50,6 +53,7 @@ export function memoryBackend(config: MemoryRecorderConfig = {}): MemoryRecorder
     running = false;
     paused = false;
     sink = null;
+    events = null;
     heldStop = null;
   };
 
@@ -58,7 +62,7 @@ export function memoryBackend(config: MemoryRecorderConfig = {}): MemoryRecorder
     requestPermissions: async () => "granted",
     listInputDevices: async () => [...devices],
     isEncoderSupported: async (_encoder: Encoder) => encoderSupported,
-    start: (next: RecordConfig, nextSink: ChunkSink) => {
+    start: (next: RecordConfig, nextSink: ChunkSink, nextEvents?: EventSink) => {
       last = next;
       if (failStart !== null) {
         const code = failStart;
@@ -67,6 +71,7 @@ export function memoryBackend(config: MemoryRecorderConfig = {}): MemoryRecorder
       }
       startCount += 1;
       sink = nextSink;
+      events = nextEvents ?? null;
       running = true;
       paused = false;
       return Promise.resolve();
@@ -125,6 +130,18 @@ export function memoryBackend(config: MemoryRecorderConfig = {}): MemoryRecorder
       if (!running || paused || sink === null) return false;
       sink(chunk);
       chunkCount += 1;
+      return true;
+    },
+    interrupt: () => {
+      if (!running || events === null) return false;
+      paused = true;
+      events({ kind: "interrupted" });
+      return true;
+    },
+    fail: (code) => {
+      if (!running || events === null) return false;
+      paused = true;
+      events({ kind: "failed", error: recorderError(code) });
       return true;
     },
     recording: () => running,

@@ -1,4 +1,4 @@
-import type { ChunkSink, RecorderBackend } from "./backend";
+import type { BackendEvent, ChunkSink, RecorderBackend } from "./backend";
 import { asRecorderError, recorderError, type RecorderError, type RecorderErrorCode } from "./errors";
 import type { Amplitude, Encoder, InputDevice, PermissionState, RecordConfig, StoppedRecording } from "./options";
 import { rustBackend } from "./rust";
@@ -7,24 +7,32 @@ export type RecordingState = "idle" | "recording" | "paused";
 
 const MIN_AMPLITUDE_INTERVAL_MS = 10;
 
-type ResolvedConfig = Required<RecordConfig>;
+type Optional = "deviceId" | "background";
+
+type ResolvedConfig = Required<Omit<RecordConfig, Optional>> & Pick<RecordConfig, Optional>;
 
 type StopOutcome = { ok: true; recording: StoppedRecording } | { ok: false; error: RecorderError };
 
 function resolveConfig(config: RecordConfig): ResolvedConfig {
-  return {
+  const resolved: ResolvedConfig = {
     sampleRate: config.sampleRate ?? 44100,
     channels: config.channels ?? 1,
     bitRate: config.bitRate ?? 128000,
     encoder: config.encoder ?? "aacLc",
     output: config.output ?? { kind: "stream" },
   };
+  if (config.deviceId !== undefined) resolved.deviceId = config.deviceId;
+  if (config.background !== undefined) resolved.background = config.background;
+  return resolved;
 }
 
 function configRefusal(config: ResolvedConfig): RecorderErrorCode | null {
   if (config.sampleRate === 0) return "ERR_MICROPHONE_INVALID_ARGUMENT";
   if (config.channels === 0 || config.channels > 2) return "ERR_MICROPHONE_INVALID_ARGUMENT";
   if (config.bitRate === 0 && config.encoder !== "pcm16bits" && config.encoder !== "wav") {
+    return "ERR_MICROPHONE_INVALID_ARGUMENT";
+  }
+  if (config.deviceId !== undefined && config.deviceId.trim() === "") {
     return "ERR_MICROPHONE_INVALID_ARGUMENT";
   }
   if (config.output.kind === "file" && config.output.path.trim() === "") {
@@ -40,6 +48,8 @@ export class Recorder {
   private stopping = false;
   private disposed = false;
   private generation = 0;
+  private takes = 0;
+  private readonly errorListeners = new Set<(error: RecorderError) => void>();
   private stopSettler: ((error: RecorderError) => void) | null = null;
   private readonly stateListeners = new Set<(state: RecordingState) => void>();
 
@@ -64,6 +74,14 @@ export class Recorder {
     this.stateListeners.add(entry);
     return () => {
       this.stateListeners.delete(entry);
+    };
+  }
+
+  onError(listener: (error: RecorderError) => void): () => void {
+    const entry = (error: RecorderError) => listener(error);
+    this.errorListeners.add(entry);
+    return () => {
+      this.errorListeners.delete(entry);
     };
   }
 
@@ -157,8 +175,10 @@ export class Recorder {
       throw recorderError("ERR_MICROPHONE_NOT_AVAILABLE");
     }
     const sink: ChunkSink = onChunk ?? (() => {});
+    this.takes += 1;
+    const take = this.takes;
     try {
-      await this.backend.start(resolved, sink);
+      await this.backend.start(resolved, sink, (event) => this.receive(take, event));
     } catch (error) {
       this.releaseGate();
       throw asRecorderError(error);
@@ -283,6 +303,18 @@ export class Recorder {
       throw asRecorderError(error);
     }
     if (permission !== "granted") throw recorderError("ERR_MICROPHONE_PERMISSION_DENIED");
+  }
+
+  private receive(take: number, event: BackendEvent): void {
+    if (this.disposed || !this.busy || this.takes !== take) return;
+    this.setState("paused");
+    if (event.kind !== "failed") return;
+    for (const listener of [...this.errorListeners]) {
+      try {
+        listener(event.error);
+      } catch {
+      }
+    }
   }
 
   private releaseGate(): void {
