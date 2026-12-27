@@ -229,7 +229,7 @@ jobs:
       - name: Record through TSX in a running app
         if: ${{ !cancelled() }}
         working-directory: examples/device-app
-        run: nsh test --target linux --headless tests
+        run: nsh test --target linux --headless tests/device.test.tsx
 
   device-apple:
     name: device (macOS 27 and iOS simulator)
@@ -268,7 +268,7 @@ jobs:
         run: |
           SwitchAudioSource -t input -s "BlackHole 2ch"
           cd examples/device-app
-          nsh test --target macos --headless tests
+          nsh test --target macos --headless tests/device.test.tsx
       - name: Boot an iOS simulator
         if: ${{ !cancelled() }}
         run: |
@@ -285,7 +285,7 @@ jobs:
       - name: Record through TSX in an iOS simulator app
         if: ${{ !cancelled() }}
         working-directory: examples/device-app
-        run: nsh test --target ios --device "$SIMULATOR" tests
+        run: nsh test --target ios --device "$SIMULATOR" tests/device.test.tsx
 
   device-android:
     name: device (android ${{ matrix.api }})
@@ -361,7 +361,7 @@ jobs:
       - name: Run TSX in a running app
         if: ${{ !cancelled() }}
         working-directory: examples/device-app
-        run: nsh test --target windows --headless tests
+        run: nsh test --target windows --headless tests/device.test.tsx
 
   device-web:
     name: device (web)
@@ -399,7 +399,7 @@ jobs:
           printf '#!/bin/sh\nexec google-chrome --use-fake-device-for-media-stream --use-fake-ui-for-media-stream --autoplay-policy=no-user-gesture-required "$@"\n' > "$RUNNER_TEMP/chrome"
           chmod +x "$RUNNER_TEMP/chrome"
           cd examples/device-app
-          nsh test --target web --browser "$RUNNER_TEMP/chrome" tests
+          nsh test --target web --browser "$RUNNER_TEMP/chrome" tests/device.test.tsx
 
   demo:
     name: demo (${{ matrix.name }})
