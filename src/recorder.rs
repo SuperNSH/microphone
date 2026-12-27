@@ -678,6 +678,46 @@ fn unavailable<T: 'static>() -> BackendFuture<'static, Result<T, RecorderError>>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fake::FakeBackend;
+
+    fn silent() -> ChunkSink {
+        Arc::new(|_| {})
+    }
+
+    #[tokio::test]
+    async fn disposing_one_handle_leaves_the_recording_of_another() {
+        let shared = share(Arc::new(FakeBackend::new()), false);
+        let handle = || Recorder {
+            handle: shared.handle(),
+            shared: Arc::clone(&shared),
+        };
+        let (one, other) = (handle(), handle());
+        one.start(&RecordConfig::default(), silent()).await.unwrap();
+        other.dispose().await.unwrap();
+        assert_eq!(one.state(), RecordingState::Recording);
+        one.dispose().await.unwrap();
+        assert_eq!(one.state(), RecordingState::Idle);
+    }
+
+    #[tokio::test]
+    async fn an_interruption_pauses_and_only_a_failure_is_reported() {
+        let fake = FakeBackend::new();
+        let recorder = Recorder::with_backend(fake.clone());
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        let into = Arc::clone(&heard);
+        let listening = recorder.on_error(move |error| into.lock().unwrap().push(error.kind()));
+        recorder
+            .start(&RecordConfig::default(), silent())
+            .await
+            .unwrap();
+        assert!(fake.interrupt());
+        assert_eq!(recorder.state(), RecordingState::Paused);
+        recorder.resume().unwrap();
+        assert!(fake.fail(RecorderError::new(ErrorKind::NotAvailable)));
+        assert_eq!(recorder.state(), RecordingState::Paused);
+        assert_eq!(*heard.lock().unwrap(), vec![ErrorKind::NotAvailable]);
+        drop(listening);
+    }
 
     fn file(path: &str) -> RecordConfig {
         RecordConfig {
