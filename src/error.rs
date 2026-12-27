@@ -42,6 +42,14 @@ impl RecorderError {
     pub fn code(&self) -> &'static str {
         self.kind.code()
     }
+
+    pub(crate) fn from_io(error: std::io::Error) -> Self {
+        let failure = Self::new(ErrorKind::Backend);
+        match error.raw_os_error() {
+            Some(status) => failure.with_status(i64::from(status)),
+            None => failure,
+        }
+    }
 }
 
 impl ErrorKind {

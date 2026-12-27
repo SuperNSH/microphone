@@ -1,4 +1,8 @@
-use std::{future::Future, pin::Pin, sync::Arc};
+use std::{
+    future::{Future, ready},
+    pin::Pin,
+    sync::Arc,
+};
 
 use crate::{
     error::RecorderError,
@@ -11,6 +15,15 @@ use crate::{
 pub type BackendFuture<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
 
 pub type ChunkSink = Arc<dyn Fn(AudioChunk) + Send + Sync>;
+
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BackendEvent {
+    Interrupted,
+    Failed(RecorderError),
+}
+
+pub type EventSink = Arc<dyn Fn(BackendEvent) + Send + Sync>;
 
 pub trait Backend: Send + Sync {
     fn check_permissions(&self) -> BackendFuture<'_, Result<PermissionState, RecorderError>>;
@@ -25,6 +38,23 @@ pub trait Backend: Send + Sync {
     ) -> BackendFuture<'_, Result<bool, RecorderError>>;
 
     fn start(&self, config: &RecordConfig, sink: ChunkSink) -> Result<(), RecorderError>;
+
+    fn supports<'a>(
+        &'a self,
+        config: &'a RecordConfig,
+    ) -> BackendFuture<'a, Result<bool, RecorderError>> {
+        self.is_encoder_supported(config.encoder)
+    }
+
+    fn open<'a>(
+        &'a self,
+        config: &'a RecordConfig,
+        sink: ChunkSink,
+        events: EventSink,
+    ) -> BackendFuture<'a, Result<(), RecorderError>> {
+        drop(events);
+        Box::pin(ready(self.start(config, sink)))
+    }
 
     fn pause(&self) -> Result<(), RecorderError>;
 

@@ -6,7 +6,7 @@ use std::{
 use tokio::sync::oneshot;
 
 use crate::{
-    backend::{Backend, BackendFuture, ChunkSink},
+    backend::{Backend, BackendEvent, BackendFuture, ChunkSink, EventSink},
     error::{ErrorKind, RecorderError},
     options::{
         Amplitude, AudioChunk, Encoder, InputDevice, PermissionState, RecordConfig,
@@ -37,6 +37,7 @@ struct FakeState {
     recording: bool,
     paused: bool,
     sink: Option<ChunkSink>,
+    events: Option<EventSink>,
     last_config: Option<RecordConfig>,
     starts: usize,
     pauses: usize,
@@ -77,6 +78,7 @@ impl FakeBackend {
                 recording: false,
                 paused: false,
                 sink: None,
+                events: None,
                 last_config: None,
                 starts: 0,
                 pauses: 0,
@@ -173,6 +175,32 @@ impl FakeBackend {
         }
     }
 
+    pub fn interrupt(&self) -> bool {
+        self.emit(BackendEvent::Interrupted)
+    }
+
+    pub fn fail(&self, error: RecorderError) -> bool {
+        self.emit(BackendEvent::Failed(error))
+    }
+
+    fn emit(&self, event: BackendEvent) -> bool {
+        let events = {
+            let mut state = self.lock();
+            if !state.recording {
+                return false;
+            }
+            state.paused = true;
+            state.events.clone()
+        };
+        match events {
+            Some(events) => {
+                events(event);
+                true
+            }
+            None => false,
+        }
+    }
+
     pub fn recording(&self) -> bool {
         self.lock().recording
     }
@@ -245,6 +273,19 @@ impl Backend for FakeBackend {
         state.paused = false;
         state.sink = Some(sink);
         Ok(())
+    }
+
+    fn open<'a>(
+        &'a self,
+        config: &'a RecordConfig,
+        sink: ChunkSink,
+        events: EventSink,
+    ) -> BackendFuture<'a, Result<(), RecorderError>> {
+        let answer = self.start(config, sink);
+        if answer.is_ok() {
+            self.lock().events = Some(events);
+        }
+        Box::pin(ready(answer))
     }
 
     fn pause(&self) -> Result<(), RecorderError> {

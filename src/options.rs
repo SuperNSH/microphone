@@ -47,6 +47,8 @@ pub struct RecordConfig {
     pub bit_rate: u32,
     pub encoder: Encoder,
     pub output: Output,
+    pub device_id: Option<String>,
+    pub background: bool,
 }
 
 impl Default for RecordConfig {
@@ -57,6 +59,8 @@ impl Default for RecordConfig {
             bit_rate: 128_000,
             encoder: Encoder::AacLc,
             output: Output::Stream,
+            device_id: None,
+            background: false,
         }
     }
 }
