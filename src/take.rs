@@ -284,29 +284,6 @@ impl Take {
 }
 
 #[cfg(test)]
-pub(crate) fn encode_tone(open: OpenEncoder, name: &str) -> Vec<u8> {
-    let path = std::env::temp_dir().join(format!("nsh-microphone-tone-{name}"));
-    let _ = std::fs::remove_file(&path);
-    let (mut encoder, format) = open(path.clone()).unwrap();
-    let channels = usize::from(format.channels);
-    for block in 0..50 {
-        let samples: Vec<i16> = (0..format.rate as usize / 50)
-            .flat_map(|frame| {
-                let at = (block * (format.rate as usize / 50) + frame) as f64;
-                let turns = 440.0 * at / f64::from(format.rate);
-                let value = ((turns * std::f64::consts::TAU).sin() * 12_000.0) as i16;
-                std::iter::repeat_n(value, channels)
-            })
-            .collect();
-        encoder.write(&samples).unwrap();
-    }
-    encoder.finish().unwrap();
-    let data = std::fs::read(&path).unwrap();
-    let _ = std::fs::remove_file(&path);
-    data
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
     use crate::{options::Output, wav::WavFile};
