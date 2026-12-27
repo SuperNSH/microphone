@@ -180,6 +180,219 @@ jobs:
         working-directory: examples/demo
         run: nsh check
 
+  device-linux:
+    name: device (linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: stable
+      - name: Install Linux packages
+        run: sudo apt-get update && sudo apt-get install -y $LINUX_PACKAGES pulseaudio pulseaudio-utils libasound2-plugins xvfb gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav gstreamer1.0-pulseaudio
+      - name: Install NSH
+        run: |
+          curl -fsSL https://nsh.dev/install.sh | sh
+          echo "$HOME/.nsh/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      # why: kache saves even when a job fails, and GitHub never replaces a saved cache, so it starts after installs.
+      - uses: kunobi-ninja/kache-action@061011817fd04b0e460f79d6bb3c115b1fc8f029
+        with:
+          version: v2.5.1
+          cache-dir: ${{ runner.temp }}/kache
+          manifest-key: device-linux
+          cache-key-prefix: kache-device-linux
+          max-size: 4GiB
+          save-cache: ${{ github.ref == 'refs/heads/master' }}
+          pr-comment: false
+      - name: Start a virtual microphone that hears a tone
+        run: |
+          pulseaudio --start --exit-idle-time=-1
+          pactl load-module module-null-sink sink_name=virtual
+          pactl set-default-sink virtual
+          pactl set-default-source virtual.monitor
+          printf 'pcm.!default { type pulse }\nctl.!default { type pulse }\n' > "$HOME/.asoundrc"
+          nohup gst-launch-1.0 audiotestsrc wave=sine freq=440 volume=0.5 ! pulsesink > "$RUNNER_TEMP/tone.log" 2>&1 &
+      - name: Record through the Rust API
+        run: cargo test -p nsh-microphone --all-features -- --include-ignored --test-threads=1
+        env:
+          MICROPHONE_TONE: "1"
+      - name: Record through TSX in a running app
+        if: ${{ !cancelled() }}
+        working-directory: examples/device-app
+        run: nsh test --target linux --headless tests
+
+  device-apple:
+    name: device (macOS 27 and iOS simulator)
+    runs-on: xcode-27
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: stable
+          targets: aarch64-apple-ios-sim
+      - name: Install NSH
+        run: |
+          curl -fsSL https://nsh.dev/install.sh | sh
+          echo "$HOME/.nsh/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      # why: kache saves even when a job fails, and GitHub never replaces a saved cache, so it starts after installs.
+      - uses: kunobi-ninja/kache-action@061011817fd04b0e460f79d6bb3c115b1fc8f029
+        with:
+          version: v2.5.1
+          cache-dir: ${{ runner.temp }}/kache
+          manifest-key: device-apple
+          cache-key-prefix: kache-device-apple
+          max-size: 4GiB
+          save-cache: ${{ github.ref == 'refs/heads/master' }}
+          pr-comment: false
+      - name: Add a virtual microphone that hears a tone
+        run: scripts/device-macos-audio.sh
+      - name: Record through the Rust API on macOS
+        run: cargo test -p nsh-microphone --all-features -- --include-ignored --test-threads=1
+        env:
+          MICROPHONE_TONE: "1"
+          MICROPHONE_SWITCH_TO: BlackHole 16ch
+      - name: Record through TSX in a running macOS app
+        if: ${{ !cancelled() }}
+        run: |
+          SwitchAudioSource -t input -s "BlackHole 2ch"
+          cd examples/device-app
+          nsh test --target macos --headless tests
+      - name: Boot an iOS simulator
+        if: ${{ !cancelled() }}
+        run: |
+          udid=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print([x["udid"] for k,v in sorted(d.items()) if "iOS-27" in k for x in v if x["name"].startswith("iPhone")][0])')
+          xcrun simctl boot "$udid"
+          xcrun simctl bootstatus "$udid" -b
+          xcrun simctl privacy "$udid" grant microphone com.longbridge.nsh.host
+          echo "SIMULATOR=$udid" >> "$GITHUB_ENV"
+      - name: Record through the Rust API on the iOS simulator
+        if: ${{ !cancelled() }}
+        run: |
+          SwitchAudioSource -t input -s "BlackHole 2ch"
+          CARGO_TARGET_AARCH64_APPLE_IOS_SIM_RUNNER="xcrun simctl spawn $SIMULATOR" cargo test -p nsh-microphone --all-features --target aarch64-apple-ios-sim --lib --test device -- --include-ignored --test-threads=1
+      - name: Record through TSX in an iOS simulator app
+        if: ${{ !cancelled() }}
+        working-directory: examples/device-app
+        run: nsh test --target ios --device "$SIMULATOR" tests
+
+  device-android:
+    name: device (android ${{ matrix.api }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [30, 35]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: stable
+          targets: x86_64-linux-android
+      - name: Install Linux packages
+        run: sudo apt-get update && sudo apt-get install -y $LINUX_PACKAGES
+      - name: Allow KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Install NSH
+        run: |
+          curl -fsSL https://nsh.dev/install.sh | sh
+          echo "$HOME/.nsh/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      # why: kache saves even when a job fails, and GitHub never replaces a saved cache, so it starts after installs.
+      - uses: kunobi-ninja/kache-action@061011817fd04b0e460f79d6bb3c115b1fc8f029
+        with:
+          version: v2.5.1
+          cache-dir: ${{ runner.temp }}/kache
+          manifest-key: device-android
+          cache-key-prefix: kache-device-android
+          max-size: 4GiB
+          save-cache: ${{ github.ref == 'refs/heads/master' }}
+          pr-comment: false
+      - name: Record through TSX on an Android emulator
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: ${{ matrix.api }}
+          target: google_apis
+          arch: x86_64
+          emulator-options: -no-window -gpu swiftshader_indirect -no-boot-anim -no-snapshot
+          script: scripts/device-android.sh
+
+  device-windows:
+    name: device (windows)
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: stable
+      - name: Install NSH
+        shell: pwsh
+        run: |
+          irm https://nsh.dev/install.ps1 | iex
+          "$env:LOCALAPPDATA\nsh\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
+      # why: kache saves even when a job fails, and GitHub never replaces a saved cache, so it starts after installs.
+      - uses: kunobi-ninja/kache-action@061011817fd04b0e460f79d6bb3c115b1fc8f029
+        with:
+          version: v2.5.1
+          cache-dir: ${{ runner.temp }}/kache
+          manifest-key: device-windows
+          cache-key-prefix: kache-device-windows
+          max-size: 4GiB
+          save-cache: ${{ github.ref == 'refs/heads/master' }}
+          pr-comment: false
+      - name: Encode through the Rust API
+        run: cargo test -p nsh-microphone --all-features --lib
+      - name: Run TSX in a running app
+        if: ${{ !cancelled() }}
+        working-directory: examples/device-app
+        run: nsh test --target windows --headless tests
+
+  device-web:
+    name: device (web)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: stable
+          targets: wasm32-unknown-unknown
+      - name: Install the wasm-bindgen CLI that NSH's web runtime needs
+        uses: taiki-e/install-action@3a3daafd3b7f23b8f65d9f5ba2db203fb59b79e2
+        with:
+          tool: wasm-bindgen@0.2.129
+      - name: Install Linux packages
+        run: sudo apt-get update && sudo apt-get install -y $LINUX_PACKAGES
+      - name: Install NSH
+        run: |
+          curl -fsSL https://nsh.dev/install.sh | sh
+          echo "$HOME/.nsh/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      # why: kache saves even when a job fails, and GitHub never replaces a saved cache, so it starts after installs.
+      - uses: kunobi-ninja/kache-action@061011817fd04b0e460f79d6bb3c115b1fc8f029
+        with:
+          version: v2.5.1
+          cache-dir: ${{ runner.temp }}/kache
+          manifest-key: device-web
+          cache-key-prefix: kache-device-web
+          max-size: 4GiB
+          save-cache: ${{ github.ref == 'refs/heads/master' }}
+          pr-comment: false
+      - name: Record through TSX in headless Chrome with a fake microphone
+        run: |
+          printf '#!/bin/sh\nexec google-chrome --use-fake-device-for-media-stream --use-fake-ui-for-media-stream --autoplay-policy=no-user-gesture-required "$@"\n' > "$RUNNER_TEMP/chrome"
+          chmod +x "$RUNNER_TEMP/chrome"
+          cd examples/device-app
+          nsh test --target web --browser "$RUNNER_TEMP/chrome" tests
+
   demo:
     name: demo (${{ matrix.name }})
     if: (github.event_name == 'push' && github.ref == 'refs/heads/master') || inputs.demo

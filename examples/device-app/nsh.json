@@ -1,0 +1,11 @@
+{
+  "name": "Microphone device tests",
+  "id": "dev.supernsh.microphone.device",
+  "version": "0.1.0",
+  "build": 1,
+  "entry": "App.tsx",
+  "capabilities": { "fs": { "read": ["${dataDir}"] } },
+  "dependencies": {
+    "nsh-microphone": { "path": "../.." }
+  }
+}
