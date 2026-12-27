@@ -161,7 +161,10 @@ export class Recorder {
     this.setState("recording");
     let supported: boolean;
     try {
-      supported = await this.backend.isEncoderSupported(resolved.encoder);
+      supported =
+        this.backend.supports === undefined
+          ? await this.backend.isEncoderSupported(resolved.encoder)
+          : await this.backend.supports(resolved);
     } catch (error) {
       this.releaseGate();
       throw asRecorderError(error);

@@ -24,15 +24,15 @@ const KNOWN = new Set<string>(Object.keys(MESSAGES));
 export class RecorderError extends Error {
   readonly code: RecorderErrorCode;
 
-  constructor(code: RecorderErrorCode) {
-    super(MESSAGES[code]);
+  constructor(code: RecorderErrorCode, message: string = MESSAGES[code]) {
+    super(message);
     this.name = "RecorderError";
     this.code = code;
   }
 }
 
-export function recorderError(code: RecorderErrorCode): RecorderError {
-  return new RecorderError(code);
+export function recorderError(code: RecorderErrorCode, message?: string): RecorderError {
+  return new RecorderError(code, message);
 }
 
 export function asRecorderError(error: unknown): RecorderError {
@@ -41,10 +41,12 @@ export function asRecorderError(error: unknown): RecorderError {
   const code = typeof raw.code === "string" ? raw.code : "";
   const message = typeof raw.message === "string" ? raw.message : "";
   if (code === "ERR_NSH_HOST_ERROR") {
-    const named = /^(ERR_MICROPHONE_[A-Z_]+): /.exec(message)?.[1];
-    return named !== undefined && KNOWN.has(named)
-      ? recorderError(named as RecorderErrorCode)
+    const named = /^(ERR_MICROPHONE_[A-Z_]+): /.exec(message);
+    return named !== null && KNOWN.has(named[1]!)
+      ? recorderError(named[1] as RecorderErrorCode, message.slice(named[0].length) || undefined)
       : recorderError("ERR_MICROPHONE_BACKEND");
   }
-  return KNOWN.has(code) ? recorderError(code as RecorderErrorCode) : recorderError("ERR_MICROPHONE_BACKEND");
+  return KNOWN.has(code)
+    ? recorderError(code as RecorderErrorCode, message || undefined)
+    : recorderError("ERR_MICROPHONE_BACKEND");
 }

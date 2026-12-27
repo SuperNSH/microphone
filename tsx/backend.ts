@@ -16,6 +16,7 @@ export interface RecorderBackend {
   requestPermissions(): Promise<PermissionState>;
   listInputDevices(): Promise<InputDevice[]>;
   isEncoderSupported(encoder: Encoder): Promise<boolean>;
+  supports?(config: RecordConfig): Promise<boolean>;
   start(config: RecordConfig, sink: ChunkSink, events?: EventSink): Promise<void>;
   pause(): Promise<void>;
   resume(): Promise<void>;

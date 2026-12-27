@@ -69,6 +69,33 @@ test("an unsupported encoder rejects ERR_MICROPHONE_FORMAT_NOT_SUPPORTED", async
   expect(recorder.state()).toBe("idle");
 });
 
+test("a backend that supports the output starts although the encoder is unsupported", async () => {
+  const memory = memoryBackend({ encoderSupported: false });
+  const backend: RecorderBackend = { ...memory, supports: async (config) => config.output?.kind !== "file" };
+  const recorder = new Recorder({ backend });
+  await expect(recorder.start({ output: { kind: "file", path: "take.m4a" } })).rejects.toMatchObject({
+    code: "ERR_MICROPHONE_FORMAT_NOT_SUPPORTED",
+  });
+  await recorder.start({}, () => {});
+  expect(recorder.state()).toBe("recording");
+  expect(memory.starts()).toBe(1);
+  await recorder.cancel();
+});
+
+test("start keeps the message of a backend that says what is missing", async () => {
+  const message = "Compressed audio files on Linux need the `gstreamer` feature of nsh-microphone.";
+  const backend: RecorderBackend = {
+    ...memoryBackend(),
+    supports: () => Promise.reject({ code: "ERR_MICROPHONE_FORMAT_NOT_SUPPORTED", message }),
+  };
+  const recorder = new Recorder({ backend });
+  await expect(recorder.start({ output: { kind: "file", path: "take.m4a" } })).rejects.toMatchObject({
+    code: "ERR_MICROPHONE_FORMAT_NOT_SUPPORTED",
+    message,
+  });
+  expect(recorder.state()).toBe("idle");
+});
+
 test("undetermined permission is requested once, then start proceeds", async () => {
   const memory = memoryBackend({ permission: "undetermined" });
   let requests = 0;

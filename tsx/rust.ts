@@ -43,6 +43,10 @@ class RustBackend implements RecorderBackend {
     return this.settle(() => this.native.isEncoderSupported(encoder));
   }
 
+  supports(config: RecordConfig): Promise<boolean> {
+    return this.settle(() => this.native.supports(nativeConfig(config)));
+  }
+
   start(config: RecordConfig, sink: ChunkSink, events?: EventSink): Promise<void> {
     return this.settle(async () => {
       this.endListeners();

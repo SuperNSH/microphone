@@ -32,5 +32,8 @@ test("asRecorderError maps a host rejection's code prefix", () => {
   expect(asRecorderError({ code: "ERR_NSH_HOST_ERROR", message: "ERR_MICROPHONE_NO_SUCH_CODE: text" }).code).toBe(
     "ERR_MICROPHONE_BACKEND",
   );
+  expect(asRecorderError({ code: "ERR_NSH_HOST_ERROR", message: "ERR_MICROPHONE_BACKEND: what failed" }).message).toBe(
+    "what failed",
+  );
   expect(asRecorderError(new Error("boom")).code).toBe("ERR_MICROPHONE_BACKEND");
 });

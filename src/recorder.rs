@@ -295,6 +295,16 @@ impl Recorder {
         self.shared.backend.is_encoder_supported(encoder)
     }
 
+    pub(crate) fn supports<'a>(
+        &'a self,
+        config: &'a RecordConfig,
+    ) -> BackendFuture<'a, Result<bool, RecorderError>> {
+        if self.disposed() {
+            return unavailable();
+        }
+        self.shared.backend.supports(config)
+    }
+
     pub fn start<'a>(
         &'a self,
         config: &'a RecordConfig,

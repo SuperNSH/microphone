@@ -115,6 +115,15 @@ impl NativeRecorder {
             .map_err(into_js)
     }
 
+    pub async fn supports(
+        this: Instance<Self>,
+        config: Option<NativeRecordConfig>,
+    ) -> Result<bool, JsError> {
+        let recorder = this.with(|native| native.recorder.clone());
+        let config = to_record_config(config.unwrap_or_default())?;
+        recorder.supports(&config).await.map_err(into_js)
+    }
+
     pub async fn start(
         this: Instance<Self>,
         config: Option<NativeRecordConfig>,
@@ -224,7 +233,7 @@ fn failed_event(error: &RecorderError) -> NativeRecorderEvent {
     NativeRecorderEvent {
         kind: "failed".to_owned(),
         code: Some(error.code().to_owned()),
-        message: Some(error.kind().message().to_owned()),
+        message: Some(error.message().to_owned()),
     }
 }
 
@@ -283,7 +292,7 @@ fn to_native_chunk(chunk: AudioChunk) -> NativeAudioChunk {
 }
 
 fn into_js(error: RecorderError) -> JsError {
-    JsError::Error(error.kind().message().to_owned()).with_code(error.code())
+    JsError::Error(error.message().to_owned()).with_code(error.code())
 }
 
 fn invalid(message: &str) -> JsError {
