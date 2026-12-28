@@ -1,6 +1,9 @@
 use std::{
     str::FromStr,
-    sync::{Arc, Mutex, MutexGuard, PoisonError, Weak},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -13,8 +16,9 @@ use cpal::{
 use crate::{
     error::{ErrorKind, RecorderError},
     options::InputDevice,
-    session::{Input, Restarts},
+    session::Input,
     take::Take,
+    watch::{TICK, Watch},
 };
 
 const OPEN_WINDOW: Duration = Duration::from_secs(5);
@@ -88,12 +92,12 @@ struct Slot {
     stream: Option<Stream>,
     closed: bool,
     paused: bool,
-    reopened: Restarts,
 }
 
 struct Source {
     wanted: Option<String>,
     take: Arc<Take>,
+    broken: AtomicBool,
     slot: Mutex<Slot>,
 }
 
@@ -147,29 +151,19 @@ impl Source {
         Ok(stream)
     }
 
-    fn reopen(self: &Arc<Self>) {
+    fn reopen(self: &Arc<Self>) -> Result<(), RecorderError> {
         let mut slot = self.slot();
         if slot.closed {
-            return;
+            return Ok(());
         }
         slot.stream = None;
-        let opened = if slot.reopened.allow(MOST_REOPENS, Instant::now()) {
-            self.open()
-        } else {
-            Err(RecorderError::new(ErrorKind::NotAvailable))
-        };
-        match opened {
-            Ok(stream) => {
-                if slot.paused {
-                    let _ = stream.pause();
-                }
-                slot.stream = Some(stream);
-            }
-            Err(error) => {
-                drop(slot);
-                self.take.fail(error);
-            }
+        self.broken.store(false, Ordering::Release);
+        let stream = self.open()?;
+        if slot.paused {
+            let _ = stream.pause();
         }
+        slot.stream = Some(stream);
+        Ok(())
     }
 }
 
@@ -182,12 +176,24 @@ fn failed(source: &Weak<Source>, error: cpal::Error) {
         | cpal::ErrorKind::DeviceChanged
         | cpal::ErrorKind::RealtimeDenied => {}
         cpal::ErrorKind::StreamInvalidated | cpal::ErrorKind::DeviceNotAvailable => {
-            let spawned = thread::Builder::new()
-                .name("nsh-microphone-reopen".to_owned())
-                .spawn(move || source.reopen());
-            drop(spawned);
+            source.broken.store(true, Ordering::Release);
         }
         _ => source.take.fail(map_error(error)),
+    }
+}
+
+fn watch(source: &Weak<Source>) {
+    let mut watch = Watch::new(MOST_REOPENS, Instant::now());
+    loop {
+        thread::sleep(TICK);
+        let Some(source) = source.upgrade() else {
+            return;
+        };
+        if source.slot().closed {
+            return;
+        }
+        let broken = source.broken.swap(false, Ordering::AcqRel);
+        watch.check(&source.take, broken, Instant::now(), || source.reopen());
     }
 }
 
@@ -228,15 +234,20 @@ pub(crate) fn open(wanted: Option<&str>, take: Arc<Take>) -> Result<Box<dyn Inpu
     let source = Arc::new(Source {
         wanted: wanted.map(str::to_owned),
         take,
+        broken: AtomicBool::new(false),
         slot: Mutex::new(Slot {
             stream: None,
             closed: false,
             paused: false,
-            reopened: Restarts::default(),
         }),
     });
     let stream = source.open()?;
     source.slot().stream = Some(stream);
+    let watched = Arc::downgrade(&source);
+    thread::Builder::new()
+        .name("nsh-microphone-watch".to_owned())
+        .spawn(move || watch(&watched))
+        .map_err(RecorderError::from_io)?;
     Ok(Box::new(CpalInput(source)))
 }
 

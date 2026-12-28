@@ -1,6 +1,9 @@
 use std::{
     ptr::NonNull,
-    sync::{Arc, Mutex, MutexGuard, PoisonError, Weak},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
     time::Instant,
 };
@@ -20,8 +23,9 @@ use super::session;
 use crate::{
     error::{ErrorKind, RecorderError},
     options::RecordConfig,
-    session::{Input, Restarts},
+    session::Input,
     take::Take,
+    watch::{TICK, Watch},
 };
 
 const BUS: AVAudioNodeBus = 0;
@@ -206,12 +210,12 @@ struct State {
     paused: bool,
     stale: bool,
     closed: bool,
-    rebuilds: Restarts,
 }
 
 struct Source {
     device: Option<String>,
     take: Arc<Take>,
+    broken: AtomicBool,
     state: Mutex<State>,
 }
 
@@ -259,9 +263,6 @@ impl Source {
 
     fn rebuild(self: &Arc<Self>, state: &mut State) -> Result<(), RecorderError> {
         state.graph = None;
-        if !state.rebuilds.allow(MOST_REBUILDS, Instant::now()) {
-            return Err(RecorderError::new(ErrorKind::NotAvailable));
-        }
         state.graph = Some(self.build()?);
         state.stale = false;
         Ok(())
@@ -269,34 +270,46 @@ impl Source {
 }
 
 fn reconfigure(source: &Weak<Source>) {
-    let Some(source) = source.upgrade() else {
-        return;
-    };
-    let spawned = thread::Builder::new()
-        .name("nsh-microphone-reconfigure".to_owned())
-        .spawn(move || {
+    if let Some(source) = source.upgrade() {
+        source.broken.store(true, Ordering::Release);
+    }
+}
+
+fn watch(source: &Weak<Source>) {
+    let mut watch = Watch::new(MOST_REBUILDS, Instant::now());
+    loop {
+        thread::sleep(TICK);
+        let Some(source) = source.upgrade() else {
+            return;
+        };
+        let reconfigured = source.broken.swap(false, Ordering::AcqRel);
+        let broken = {
             let mut state = source.state();
             if state.closed {
                 return;
             }
             if state.paused {
-                state.stale = true;
-                return;
+                state.stale |= reconfigured;
+                watch.rest(Instant::now());
+                continue;
             }
-            let running = state
-                .graph
-                .as_ref()
-                // SAFETY: a property read on the live engine.
-                .is_some_and(|graph| unsafe { graph.engine.isRunning() });
-            if running {
-                return;
+            reconfigured
+                && !state
+                    .graph
+                    .as_ref()
+                    // SAFETY: a property read on the live engine.
+                    .is_some_and(|graph| unsafe { graph.engine.isRunning() })
+        };
+        watch.check(&source.take, broken, Instant::now(), || {
+            let mut state = source.state();
+            if state.closed || state.paused {
+                return Ok(());
             }
-            if let Err(error) = source.rebuild(&mut state) {
-                drop(state);
-                source.take.fail(error);
-            }
+            #[cfg(not(target_os = "macos"))]
+            session::activate(source.device.as_deref())?;
+            source.rebuild(&mut state)
         });
-    drop(spawned);
+    }
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -360,7 +373,6 @@ impl Input for Capture {
                 // SAFETY: the paused engine still has its tap.
                 .is_some_and(|graph| unsafe { graph.engine.startAndReturnError() }.is_ok());
         if !restarted {
-            state.rebuilds = Restarts::default();
             self.source.rebuild(&mut state)?;
         }
         state.paused = false;
@@ -392,12 +404,12 @@ pub(super) fn open(
     let source = Arc::new(Source {
         device: config.device_id.clone(),
         take,
+        broken: AtomicBool::new(false),
         state: Mutex::new(State {
             graph: None,
             paused: false,
             stale: false,
             closed: false,
-            rebuilds: Restarts::default(),
         }),
     });
     #[cfg_attr(target_os = "macos", allow(unused_mut))]
@@ -417,6 +429,11 @@ pub(super) fn open(
     }
     let graph = capture.source.build()?;
     capture.source.state().graph = Some(graph);
+    let watched = Arc::downgrade(&capture.source);
+    thread::Builder::new()
+        .name("nsh-microphone-watch".to_owned())
+        .spawn(move || watch(&watched))
+        .map_err(RecorderError::from_io)?;
     Ok(Box::new(capture))
 }
 
@@ -476,12 +493,12 @@ mod tests {
         let source = Arc::new(Source {
             device: None,
             take: stream_take(),
+            broken: AtomicBool::new(false),
             state: Mutex::new(State {
                 graph: None,
                 paused: false,
                 stale: false,
                 closed: false,
-                rebuilds: Restarts::default(),
             }),
         });
         // SAFETY: an extern constant of the framework.
