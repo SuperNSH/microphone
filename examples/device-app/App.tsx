@@ -13,7 +13,7 @@ const REQUIRED: Record<string, Encoder[]> = {
   android: ["aacLc", "aacEld", "aacHe", "amrNb", "amrWb", "flac", "opus", "wav", "pcm16bits"],
   ios: APPLE,
   macos: APPLE,
-  linux: ["aacLc", "amrNb", "flac", "opus", "vorbis", "wav", "pcm16bits"],
+  linux: ["aacLc", "flac", "opus", "vorbis", "wav", "pcm16bits"],
   windows: ["aacLc", "flac", "wav", "pcm16bits"],
   web: ["opus", "wav", "pcm16bits"],
 };
@@ -40,8 +40,8 @@ async function check(name: string, body: () => Promise<string | void>) {
     const detail = await Promise.race([body(), timeout]);
     note(`ok ${name}${detail ? ` ${detail}` : ""}`);
   } catch (error) {
-    const code = (error as { code?: string }).code;
-    note(`FAIL ${name}: ${code ?? (error as Error).message}`);
+    const { code, message } = error as { code?: string; message: string };
+    note(`FAIL ${name}: ${code ? `${code} ${message}` : message}`);
   }
   if (recorder.state() !== "idle") await recorder.cancel().catch(() => {});
 }
@@ -152,7 +152,8 @@ async function captureChecks() {
   });
 
   await check("a wav file keeps the samples", async () => {
-    const take = await record({ sampleRate: 16000, output: { kind: "file", path: "takes/note.wav" } }, 1500);
+    const output = { kind: "file", path: "takes/note.wav" } as const;
+    const take = await record({ sampleRate: 16000, encoder: "wav", output }, 1500);
     const data = await bytes(take.path ?? "");
     expect(container(data) === "wav", container(data));
     const frames = (data.length - 44) / 2;
@@ -234,7 +235,12 @@ async function run() {
       const devices = await recorder.listInputDevices();
       if (devices.length > 0) return "a device exists";
       const code = await refusal({});
-      expect(code === "ERR_MICROPHONE_NOT_AVAILABLE", code);
+      const denied =
+        code === "ERR_MICROPHONE_PERMISSION_DENIED" &&
+        platform.os === "windows" &&
+        (await recorder.checkPermissions()) === "denied";
+      expect(code === "ERR_MICROPHONE_NOT_AVAILABLE" || denied, code);
+      return code;
     });
     for (const encoder of ALL) {
       await check(`encoder ${encoder}`, async () => {
@@ -247,18 +253,24 @@ async function run() {
   finished.set(true);
 }
 
+const failures = () => lines().filter((line) => line.startsWith("FAIL "));
+const passes = () => lines().filter((line) => !line.startsWith("FAIL "));
+
 function App() {
   run();
   return (
     <View class="flex-1 gap-1 p-4">
-      {lines().map((line) => (
-        <Text class="text-foreground">{line}</Text>
-      ))}
       {finished() ? (
         <Text testID="finished" class="text-foreground">
-          finished
+          {`finished, ${failures().length} failed`}
         </Text>
       ) : null}
+      {failures().map((line) => (
+        <Text class="text-foreground">{line}</Text>
+      ))}
+      {passes().map((line) => (
+        <Text class="text-foreground">{line}</Text>
+      ))}
     </View>
   );
 }

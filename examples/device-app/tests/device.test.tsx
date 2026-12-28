@@ -8,6 +8,7 @@ test(
     const lines = app.texts().filter((line) => line.startsWith("ok ") || line.startsWith("FAIL "));
     console.log(lines.join("\n"));
     expect(lines.filter((line) => line.startsWith("FAIL "))).toEqual([]);
+    expect(app.texts("id:finished")).toEqual(["finished, 0 failed"]);
     expect(lines.length).toBeGreaterThan(5);
   },
   660000,
