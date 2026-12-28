@@ -33,6 +33,7 @@ function expect(truth: boolean, detail: string) {
 }
 
 async function check(name: string, body: () => Promise<string | void>) {
+  const started = Date.now();
   try {
     const timeout = sleep(60000).then(() => {
       throw new Error("timed out");
@@ -41,7 +42,7 @@ async function check(name: string, body: () => Promise<string | void>) {
     note(`ok ${name}${detail ? ` ${detail}` : ""}`);
   } catch (error) {
     const { code, message } = error as { code?: string; message: string };
-    note(`FAIL ${name}: ${code ? `${code} ${message}` : message}`);
+    note(`FAIL ${name}: ${code ? `${code} ${message}` : message} [${started}..${Date.now()}]`);
   }
   if (recorder.state() !== "idle") await recorder.cancel().catch(() => {});
 }
@@ -184,16 +185,29 @@ async function captureChecks() {
   }
 
   await check("pause leaves its time out of the take", async () => {
-    await recorder.start({ encoder: "wav", output: { kind: "file", path: "paused.wav" } });
+    let samples = 0;
+    await recorder.start({}, (chunk: AudioChunk) => {
+      samples += chunk.data.length;
+    });
     await sleep(700);
     await recorder.pause();
     await sleep(2000);
+    const before = samples;
     await recorder.resume();
+    let interrupted = false;
+    for (let waited = 0; samples === before && waited < 10000; waited += 100) {
+      await sleep(100);
+      if (recorder.state() === "paused") {
+        interrupted = true;
+        await recorder.resume();
+      }
+    }
+    expect(samples > before, "no sound after resume");
     await sleep(700);
     const take = await recorder.stop();
     const ms = take.durationMs ?? 0;
     expect(ms > 800 && ms < 2300, `duration ${ms}`);
-    return `${ms}ms`;
+    return `${ms}ms${interrupted ? " after an interruption" : ""}`;
   });
 
   if (!web) {
