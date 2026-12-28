@@ -15,7 +15,7 @@ use crate::{
 };
 
 const MUXER_MPEG_4: jint = 0;
-const MUXER_3GPP: jint = 1;
+const MUXER_3GPP: jint = 2;
 const MUXER_OGG: jint = 4;
 const CONFIGURE_ENCODE: jint = 1;
 const FLAG_CODEC_CONFIG: jint = 2;
