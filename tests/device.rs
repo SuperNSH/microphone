@@ -106,6 +106,25 @@ async fn a_wav_file_grows_while_recording() {
 
 #[tokio::test]
 #[ignore = "needs a microphone"]
+async fn pause_leaves_its_time_out_of_the_take() {
+    let recorder = Recorder::new();
+    let path = scratch("paused.wav");
+    recorder
+        .start(&file(Encoder::Wav, &path), Heard::default().sink())
+        .await
+        .unwrap();
+    wait(700).await;
+    recorder.pause().unwrap();
+    wait(2000).await;
+    recorder.resume().unwrap();
+    wait(700).await;
+    let stopped = recorder.stop().await.unwrap();
+    let duration = stopped.duration_ms.unwrap();
+    assert!(duration > 800 && duration < 2300, "{stopped:?}");
+}
+
+#[tokio::test]
+#[ignore = "needs a microphone"]
 async fn a_bad_path_fails_at_start() {
     let recorder = Recorder::new();
     let path = PathBuf::from("/nsh-microphone-missing/dir/take.wav");
