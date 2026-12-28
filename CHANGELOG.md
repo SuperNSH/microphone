@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.6.1] - 2026-12-29
+
+Fixed:
+
+- On macOS, `deviceId` (`device_id`) works in debug builds. Starting with a chosen microphone failed there, and the recorder then answered `ERR_MICROPHONE_IN_PROGRESS`. Release builds were not affected.
+
 ## [0.6.0] - 2026-12-28
 
 Breaking on Linux: compressed files (AAC, AMR, FLAC, Opus, Vorbis) need the `gstreamer` feature, which is off by default. Without it such a start fails with `ERR_MICROPHONE_FORMAT_NOT_SUPPORTED`, and `isEncoderSupported` answers false. WAV files and streams need no feature. With the feature, building and running need GStreamer installed.
