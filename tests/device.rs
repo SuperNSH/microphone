@@ -125,6 +125,22 @@ async fn pause_leaves_its_time_out_of_the_take() {
 
 #[tokio::test]
 #[ignore = "needs a microphone"]
+async fn a_listed_device_can_be_chosen() {
+    let recorder = Recorder::new();
+    let devices = recorder.list_input_devices().await.unwrap();
+    let mut config = RecordConfig::default();
+    config.device_id = Some(devices[0].id.clone());
+    recorder
+        .start(&config, Heard::default().sink())
+        .await
+        .unwrap();
+    wait(1500).await;
+    let stopped = recorder.stop().await.unwrap();
+    assert!(stopped.duration_ms.unwrap() >= 700, "{stopped:?}");
+}
+
+#[tokio::test]
+#[ignore = "needs a microphone"]
 async fn a_bad_path_fails_at_start() {
     let recorder = Recorder::new();
     let path = PathBuf::from("/nsh-microphone-missing/dir/take.wav");
