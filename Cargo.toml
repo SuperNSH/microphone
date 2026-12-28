@@ -8,7 +8,7 @@ repository = "https://github.com/SuperNSH/microphone"
 authors = ["hmziqrs"]
 readme = "README.md"
 keywords = ["nshm", "nsh", "microphone", "recording", "audio"]
-include = ["/Cargo.toml", "/LICENSE", "/README.md", "/nsh.json", "/src/**", "/tsx/**"]
+include = ["/Cargo.toml", "/LICENSE", "/README.md", "/nsh.json", "/android/**", "/src/**", "/tsx/**"]
 
 [package.metadata.nsh.ios.infoPlist]
 NSMicrophoneUsageDescription = "Record audio with the microphone."
@@ -22,6 +22,14 @@ NSMicrophoneUsageDescription = "Record audio with the microphone."
 [package.metadata.nsh.android]
 permissions = ["android.permission.RECORD_AUDIO"]
 
+[package.metadata.nsh.features.background.ios.infoPlist]
+UIBackgroundModes = ["audio"]
+
+[package.metadata.nsh.features.background.android]
+permissions = ["android.permission.FOREGROUND_SERVICE", "android.permission.FOREGROUND_SERVICE_MICROPHONE"]
+application = ['<service android:name="dev.supernsh.nsh.MicrophoneService" android:exported="false" android:foregroundServiceType="microphone" />']
+libraries = ["android/nsh-microphone.jar"]
+
 [workspace]
 exclude = ["examples"]
 resolver = "3"
@@ -29,6 +37,10 @@ resolver = "3"
 [lib]
 name = "nsh_microphone"
 path = "src/lib.rs"
+
+[features]
+background = []
+gstreamer = ["dep:gstreamer", "dep:gstreamer-app"]
 
 [dependencies]
 nsh-core = "0.11.1"
@@ -38,15 +50,29 @@ tokio = { version = "1.54.1", default-features = false, features = ["sync"] }
 [target.'cfg(any(target_os = "windows", target_os = "linux"))'.dependencies]
 cpal = "0.18.2"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+gstreamer = { version = "0.25.4", optional = true }
+gstreamer-app = { version = "0.25.2", optional = true }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.62.2", features = ["Devices_Enumeration", "Win32_Media_MediaFoundation", "Win32_System_Com"] }
+
 [target.'cfg(target_vendor = "apple")'.dependencies]
 objc2 = { version = "0.6", features = ["std"] }
 block2 = { version = "0.6", features = ["std"] }
-objc2-avf-audio = { version = "0.3.2", default-features = false, features = ["std", "alloc", "AVAudioApplication", "AVAudioBuffer", "AVAudioEngine", "AVAudioFile", "AVAudioFormat", "AVAudioIONode", "AVAudioMixing", "AVAudioNode", "AVAudioSession", "AVAudioSessionRoute", "AVAudioSessionTypes", "AVAudioSettings", "AVAudioTypes", "AVAudioTime"] }
+objc2-avf-audio = { version = "0.3.2", default-features = false, features = ["std", "alloc", "AVAudioApplication", "AVAudioBuffer", "AVAudioEngine", "AVAudioFile", "AVAudioFormat", "AVAudioIONode", "AVAudioMixerNode", "AVAudioMixing", "AVAudioNode", "AVAudioSession", "AVAudioSessionRoute", "AVAudioSessionTypes", "AVAudioSettings", "AVAudioTypes", "AVAudioTime"] }
 objc2-foundation = "0.3"
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.22.4"
 ndk-context = "0.1.1"
+nsh-platform-android = { version = "0.11.1", default-features = false }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = "0.3"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["AudioContext", "AudioContextState", "AudioNode", "AudioWorklet", "AudioWorkletNode", "AudioWorkletNodeOptions", "BaseAudioContext", "Blob", "BlobEvent", "BlobPropertyBag", "ChannelCountMode", "Event", "EventTarget", "MediaDeviceInfo", "MediaDeviceKind", "MediaDevices", "MediaRecorder", "MediaRecorderOptions", "MediaStream", "MediaStreamAudioSourceNode", "MediaStreamConstraints", "MediaStreamTrack", "MessageEvent", "MessagePort", "Navigator", "PermissionState", "PermissionStatus", "Permissions", "RecordingState", "Url", "Window", "Worklet"] }
 
 [dev-dependencies]
 tokio = { version = "1.54.1", default-features = false, features = ["rt", "macros", "time"] }

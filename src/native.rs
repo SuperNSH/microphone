@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use nsh_core::prelude::*;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 use crate::{
     backend::ChunkSink,
@@ -17,6 +17,15 @@ pub struct NativeRecordConfig {
     pub bit_rate: Option<u32>,
     pub encoder: Option<String>,
     pub path: Option<String>,
+    pub device_id: Option<String>,
+    pub background: Option<bool>,
+}
+
+#[derive(JsObject, Clone, Debug)]
+pub struct NativeRecorderEvent {
+    pub kind: String,
+    pub code: Option<String>,
+    pub message: Option<String>,
 }
 
 #[derive(JsObject, Clone, Debug)]
@@ -44,7 +53,12 @@ pub struct NativeStoppedRecording {
     pub duration_ms: Option<u64>,
 }
 
-type ChunkSlot = Arc<Mutex<Option<mpsc::UnboundedSender<AudioChunk>>>>;
+enum Forward {
+    Chunk(AudioChunk),
+    Flush(oneshot::Sender<()>),
+}
+
+type ChunkSlot = Arc<Mutex<Option<mpsc::UnboundedSender<Forward>>>>;
 
 #[class]
 pub struct NativeRecorder {
@@ -101,6 +115,15 @@ impl NativeRecorder {
             .map_err(into_js)
     }
 
+    pub async fn supports(
+        this: Instance<Self>,
+        config: Option<NativeRecordConfig>,
+    ) -> Result<bool, JsError> {
+        let recorder = this.with(|native| native.recorder.clone());
+        let config = to_record_config(config.unwrap_or_default())?;
+        recorder.supports(&config).await.map_err(into_js)
+    }
+
     pub async fn start(
         this: Instance<Self>,
         config: Option<NativeRecordConfig>,
@@ -123,12 +146,34 @@ impl NativeRecorder {
         let mine = sender.clone();
         *lock(&self.chunks) = Some(sender);
         cx.start(async move {
-            while let Some(chunk) = receiver.recv().await {
+            forward(&mut receiver, |chunk| {
                 listener.post(to_native_chunk(chunk));
-            }
+            })
+            .await;
         });
         let chunks = Arc::clone(&self.chunks);
         Stop::new(move || clear_chunks(&chunks, &mine))
+    }
+
+    pub fn on_event(
+        &self,
+        #[args(event)] listener: Callback<NativeRecorderEvent>,
+        cx: CallCx<'_>,
+    ) -> Stop {
+        let (sender, mut receiver) = mpsc::unbounded_channel();
+        let interruptions = sender.clone();
+        let interrupted = self.recorder.on_interrupted(move || {
+            let _ = interruptions.send(interrupted_event());
+        });
+        let failed = self.recorder.on_error(move |error| {
+            let _ = sender.send(failed_event(&error));
+        });
+        cx.start(async move {
+            while let Some(event) = receiver.recv().await {
+                listener.post(event);
+            }
+        });
+        Stop::new(move || drop((interrupted, failed)))
     }
 
     pub fn pause(&self) -> Result<(), JsError> {
@@ -149,8 +194,10 @@ impl NativeRecorder {
     }
 
     pub async fn stop(this: Instance<Self>) -> Result<NativeStoppedRecording, JsError> {
-        let recorder = this.with(|native| native.recorder.clone());
+        let (recorder, chunks) =
+            this.with(|native| (native.recorder.clone(), native.chunks.clone()));
         let stopped = recorder.stop().await.map_err(into_js)?;
+        flush(&chunks).await;
         Ok(NativeStoppedRecording {
             path: stopped.path,
             duration_ms: stopped.duration_ms,
@@ -174,19 +221,59 @@ impl Default for NativeRecorder {
     }
 }
 
-fn lock(chunks: &ChunkSlot) -> MutexGuard<'_, Option<mpsc::UnboundedSender<AudioChunk>>> {
+fn interrupted_event() -> NativeRecorderEvent {
+    NativeRecorderEvent {
+        kind: "interrupted".to_owned(),
+        code: None,
+        message: None,
+    }
+}
+
+fn failed_event(error: &RecorderError) -> NativeRecorderEvent {
+    NativeRecorderEvent {
+        kind: "failed".to_owned(),
+        code: Some(error.code().to_owned()),
+        message: Some(error.message().to_owned()),
+    }
+}
+
+async fn forward(
+    receiver: &mut mpsc::UnboundedReceiver<Forward>,
+    mut post: impl FnMut(AudioChunk),
+) {
+    while let Some(next) = receiver.recv().await {
+        match next {
+            Forward::Chunk(chunk) => post(chunk),
+            Forward::Flush(done) => {
+                let _ = done.send(());
+            }
+        }
+    }
+}
+
+async fn flush(chunks: &ChunkSlot) {
+    let (done, posted) = oneshot::channel();
+    let asked = lock(chunks)
+        .as_ref()
+        .is_some_and(|sender| sender.send(Forward::Flush(done)).is_ok());
+    if asked {
+        let _ = posted.await;
+    }
+}
+
+fn lock(chunks: &ChunkSlot) -> MutexGuard<'_, Option<mpsc::UnboundedSender<Forward>>> {
     chunks.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn chunk_sink(chunks: ChunkSlot) -> ChunkSink {
     Arc::new(move |chunk| {
         if let Some(sender) = lock(&chunks).as_ref() {
-            let _ = sender.send(chunk);
+            let _ = sender.send(Forward::Chunk(chunk));
         }
     })
 }
 
-fn clear_chunks(chunks: &ChunkSlot, mine: &mpsc::UnboundedSender<AudioChunk>) {
+fn clear_chunks(chunks: &ChunkSlot, mine: &mpsc::UnboundedSender<Forward>) {
     let mut slot = lock(chunks);
     if slot
         .as_ref()
@@ -205,7 +292,7 @@ fn to_native_chunk(chunk: AudioChunk) -> NativeAudioChunk {
 }
 
 fn into_js(error: RecorderError) -> JsError {
-    JsError::Error(error.kind().message().to_owned()).with_code(error.code())
+    JsError::Error(error.message().to_owned()).with_code(error.code())
 }
 
 fn invalid(message: &str) -> JsError {
@@ -245,6 +332,8 @@ fn to_record_config(config: NativeRecordConfig) -> Result<RecordConfig, JsError>
         output: config
             .path
             .map_or(Output::Stream, |path| Output::File { path }),
+        device_id: config.device_id,
+        background: config.background.unwrap_or(defaults.background),
     })
 }
 
@@ -289,6 +378,13 @@ mod tests {
         assert_eq!(config.map(|config| config.output), Some(Output::Stream));
     }
 
+    fn received(receiver: &mut mpsc::UnboundedReceiver<Forward>) -> Option<AudioChunk> {
+        match receiver.try_recv() {
+            Ok(Forward::Chunk(chunk)) => Some(chunk),
+            _ => None,
+        }
+    }
+
     fn chunk(first: i16) -> AudioChunk {
         AudioChunk {
             data: vec![first, first + 1],
@@ -307,8 +403,8 @@ mod tests {
         *lock(&chunks) = Some(sender);
         sink(chunk(1));
         sink(chunk(3));
-        assert_eq!(receiver.try_recv().ok(), Some(chunk(1)));
-        assert_eq!(receiver.try_recv().ok(), Some(chunk(3)));
+        assert_eq!(received(&mut receiver), Some(chunk(1)));
+        assert_eq!(received(&mut receiver), Some(chunk(3)));
         assert!(receiver.try_recv().is_err());
     }
 
@@ -324,10 +420,50 @@ mod tests {
 
         clear_chunks(&chunks, &first_mine);
         chunk_sink(Arc::clone(&chunks))(chunk(5));
-        assert_eq!(second_receiver.try_recv().ok(), Some(chunk(5)));
+        assert_eq!(received(&mut second_receiver), Some(chunk(5)));
 
         clear_chunks(&chunks, &second_mine);
         assert!(lock(&chunks).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_flush_is_answered_after_the_chunks_sent_before_it() {
+        let chunks = ChunkSlot::default();
+        flush(&chunks).await;
+
+        let (sender, mut receiver) = mpsc::unbounded_channel();
+        *lock(&chunks) = Some(sender);
+        let sink = chunk_sink(Arc::clone(&chunks));
+        sink(chunk(1));
+        sink(chunk(3));
+        let posted = Mutex::new(Vec::new());
+        tokio::select! {
+            () = forward(&mut receiver, |chunk| posted.lock().unwrap().push(chunk)) => {}
+            () = flush(&chunks) => {}
+        }
+        assert_eq!(*posted.lock().unwrap(), vec![chunk(1), chunk(3)]);
+    }
+
+    #[test]
+    fn device_and_background_options_reach_the_recorder() {
+        let config = to_record_config(NativeRecordConfig {
+            device_id: Some("usb".to_owned()),
+            background: Some(true),
+            ..NativeRecordConfig::default()
+        })
+        .ok();
+        assert_eq!(
+            config.map(|config| (config.device_id, config.background)),
+            Some((Some("usb".to_owned()), true))
+        );
+    }
+
+    #[test]
+    fn events_name_what_happened() {
+        assert_eq!(interrupted_event().kind, "interrupted");
+        let failed = failed_event(&RecorderError::new(ErrorKind::NotAvailable));
+        assert_eq!(failed.kind, "failed");
+        assert_eq!(failed.code.as_deref(), Some("ERR_MICROPHONE_NOT_AVAILABLE"));
     }
 
     #[test]

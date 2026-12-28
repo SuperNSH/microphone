@@ -1,30 +1,33 @@
+mod codec;
+
 use std::{
-    ffi::{c_char, c_int, c_void},
-    panic::{AssertUnwindSafe, catch_unwind},
+    future::{Future, poll_fn, ready},
+    panic::catch_unwind,
+    pin::pin,
     sync::{
-        Arc, Mutex, MutexGuard,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc,
+        atomic::{AtomicBool, Ordering},
         mpsc,
     },
+    task::Poll,
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 
 use jni::{
     Env, JValue, jni_sig, jni_str,
-    objects::{JObject, JObjectArray, JShortArray, JString},
-    sys::{jint, jshort, jsize},
+    objects::{JObject, JShortArray, JString},
+    sys::{jint, jshort},
     vm::JavaVM,
 };
+use nsh::permissions::{self, Permission, PermissionError};
 
-use super::write_wav;
 use crate::{
-    backend::{Backend, BackendFuture, ChunkSink},
     error::{ErrorKind, RecorderError},
-    options::{
-        Amplitude, AudioChunk, Encoder, InputDevice, Output, PermissionState, RecordConfig,
-        StoppedRecording,
-    },
+    options::{Encoder, InputDevice, PermissionState, RecordConfig},
+    session::{Answer, Input, Platform, off_thread},
+    take::{OpenEncoder, Take},
+    watch::Watch,
 };
 
 const AUDIO_SOURCE_MIC: jint = 1;
@@ -33,37 +36,18 @@ const CHANNEL_IN_STEREO: jint = 12;
 const ENCODING_PCM_16BIT: jint = 2;
 const STATE_INITIALIZED: jint = 1;
 const RECORDSTATE_RECORDING: jint = 3;
-const ERROR_BAD_VALUE: jint = -2;
-const PERMISSION_GRANTED: jint = 0;
+const READ_NON_BLOCKING: jint = 1;
 const GET_DEVICES_INPUTS: jint = 1;
-const SDK_WITH_RUNTIME_PERMISSIONS: jint = 23;
-const REQUEST_CODE: jint = 1001;
+const FALLBACK_RATE: u32 = 48_000;
+const MOST_REOPENS: u32 = 3;
 const RECORD_AUDIO: &str = "android.permission.RECORD_AUDIO";
+const SERVICE: &str = "dev.supernsh.nsh.MicrophoneService";
+const STOP_SERVICE: &str = "dev.supernsh.nsh.microphone.STOP";
 
 const START_WINDOW: Duration = Duration::from_secs(5);
-const JOIN_WINDOW: Duration = Duration::from_secs(3);
-const REQUEST_WINDOW: Duration = Duration::from_secs(30);
+const STOP_WINDOW: Duration = Duration::from_secs(3);
+const PROMPT_WINDOW: Duration = Duration::from_secs(120);
 const POLL: Duration = Duration::from_millis(20);
-const REQUEST_POLL: Duration = Duration::from_millis(250);
-
-type GetCreatedVms = unsafe extern "C" fn(*mut *mut jni::sys::JavaVM, jsize, *mut jsize) -> jint;
-
-unsafe extern "C" {
-    fn dlopen(filename: *const c_char, flags: c_int) -> *mut c_void;
-    fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
-}
-
-const RTLD_NOW: c_int = 2;
-
-static CONTEXT: Mutex<bool> = Mutex::new(false);
-
-static RECORDING: Mutex<Option<Recording>> = Mutex::new(None);
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
 
 impl From<jni::errors::Error> for RecorderError {
     fn from(error: jni::errors::Error) -> Self {
@@ -76,108 +60,22 @@ impl From<jni::errors::Error> for RecorderError {
     }
 }
 
-fn find_vm() -> Result<*mut jni::sys::JavaVM, RecorderError> {
-    // SAFETY: the names are valid C strings, and the symbol is called with the signature the JNI
-    unsafe {
-        let library = dlopen(c"libnativehelper.so".as_ptr(), RTLD_NOW);
-        if library.is_null() {
-            return Err(RecorderError::new(ErrorKind::Backend));
-        }
-        let symbol = dlsym(library, c"JNI_GetCreatedJavaVMs".as_ptr());
-        if symbol.is_null() {
-            return Err(RecorderError::new(ErrorKind::Backend));
-        }
-        let get: GetCreatedVms = std::mem::transmute::<*mut c_void, GetCreatedVms>(symbol);
-        let mut vm: *mut jni::sys::JavaVM = std::ptr::null_mut();
-        let mut count: jsize = 0;
-        if get(&mut vm, 1, &mut count) != 0 || count < 1 || vm.is_null() {
-            return Err(RecorderError::new(ErrorKind::Backend));
-        }
-        Ok(vm)
-    }
-}
-
-fn with_vm<R>(
-    vm: *mut jni::sys::JavaVM,
+fn java<R>(
     work: impl FnOnce(&mut Env<'_>) -> Result<R, RecorderError>,
 ) -> Result<R, RecorderError> {
-    if vm.is_null() {
-        return Err(RecorderError::new(ErrorKind::Backend));
-    }
-    // SAFETY: the pointer came from the runtime's own `JNI_GetCreatedJavaVMs` or from
-    let vm = unsafe { JavaVM::from_raw(vm) };
+    let vm = catch_unwind(|| ndk_context::android_context().vm())
+        .map_err(|_| RecorderError::new(ErrorKind::NotAvailable))?;
+    // SAFETY: NSH stored the process's own VM in `ndk-context`.
+    let vm = unsafe { JavaVM::from_raw(vm.cast()) };
     vm.attach_current_thread(work)
-}
-
-fn ensure_context() -> Result<(), RecorderError> {
-    let mut ready = lock(&CONTEXT);
-    if *ready {
-        return Ok(());
-    }
-    let previous = std::panic::take_hook();
-    std::panic::set_hook(Box::new(|_| {}));
-    let probe = catch_unwind(AssertUnwindSafe(ndk_context::android_context));
-    std::panic::set_hook(previous);
-    if probe.is_ok() {
-        *ready = true;
-        return Ok(());
-    }
-    let vm = find_vm()?;
-    let context = with_vm(vm, |env| {
-        let application = env
-            .call_static_method(
-                jni_str!("android/app/ActivityThread"),
-                jni_str!("currentApplication"),
-                jni_sig!("()Landroid/app/Application;"),
-                &[],
-            )?
-            .l()?;
-        if application.is_null() {
-            return Err(RecorderError::new(ErrorKind::Backend));
-        }
-        let global = env.new_global_ref(application)?;
-        Ok::<_, RecorderError>(global.into_raw().cast::<c_void>())
-    })?;
-    // SAFETY: the VM and the application are the process's own, and the probe showed nothing is
-    unsafe { ndk_context::initialize_android_context(vm.cast(), context) };
-    *ready = true;
-    Ok(())
-}
-
-fn attached<R>(
-    work: impl FnOnce(&mut Env<'_>) -> Result<R, RecorderError>,
-) -> Result<R, RecorderError> {
-    ensure_context()?;
-    let vm = ndk_context::android_context().vm();
-    with_vm(vm.cast(), work)
-}
-
-fn dispatched<R: Send + 'static>(
-    work: impl FnOnce(&mut Env<'_>) -> Result<R, RecorderError> + Send + 'static,
-) -> BackendFuture<'static, Result<R, RecorderError>> {
-    let (answered, listening) = tokio::sync::oneshot::channel();
-    let spawned = thread::Builder::new()
-        .name("nsh-microphone-android-query".to_owned())
-        .spawn(move || {
-            let answer = attached(work);
-            let _ = answered.send(answer);
-        });
-    Box::pin(async move {
-        if spawned.is_err() {
-            return Err(RecorderError::new(ErrorKind::Backend));
-        }
-        listening
-            .await
-            .unwrap_or_else(|_| Err(RecorderError::new(ErrorKind::Backend)))
-    })
 }
 
 fn app_context<'local>(env: &mut Env<'local>) -> Result<JObject<'local>, RecorderError> {
     let context = ndk_context::android_context().context();
     if context.is_null() {
-        return Err(RecorderError::new(ErrorKind::Backend));
+        return Err(RecorderError::new(ErrorKind::NotAvailable));
     }
-    // SAFETY: a live global ref held by `ndk-context` for the process's lifetime; `JObject` never
+    // SAFETY: a global reference NSH holds for the life of the process.
     Ok(unsafe { JObject::from_raw(env, context.cast()) })
 }
 
@@ -191,227 +89,76 @@ fn sdk_int(env: &mut Env<'_>) -> Result<jint, RecorderError> {
         .i()?)
 }
 
-fn system_service<'local>(
-    env: &mut Env<'local>,
-    context: &JObject<'_>,
-    name: &str,
-) -> Result<JObject<'local>, RecorderError> {
-    let name: JObject<'_> = JString::from_str(env, name)?.into();
-    Ok(env
-        .call_method(
-            context,
-            jni_str!("getSystemService"),
-            jni_sig!("(Ljava/lang/String;)Ljava/lang/Object;"),
-            &[JValue::Object(&name)],
-        )?
-        .l()?)
+fn prompt_error(error: PermissionError) -> RecorderError {
+    RecorderError::new(match error {
+        PermissionError::NoActivity(_) => ErrorKind::Cancelled,
+        _ => ErrorKind::NotAvailable,
+    })
 }
 
-fn current_activity<'local>(env: &mut Env<'local>) -> Option<JObject<'local>> {
-    let walked = (|| {
-        let thread = env
-            .call_static_method(
-                jni_str!("android/app/ActivityThread"),
-                jni_str!("currentActivityThread"),
-                jni_sig!("()Landroid/app/ActivityThread;"),
-                &[],
-            )
-            .ok()?
-            .l()
-            .ok()?;
-        let records = env
-            .get_field(
-                &thread,
-                jni_str!("mActivities"),
-                jni_sig!("Landroid/util/ArrayMap;"),
-            )
-            .ok()?
-            .l()
-            .ok()?;
-        let values = env
-            .call_method(
-                &records,
-                jni_str!("values"),
-                jni_sig!("()Ljava/util/Collection;"),
-                &[],
-            )
-            .ok()?
-            .l()
-            .ok()?;
-        let iterator = env
-            .call_method(
-                &values,
-                jni_str!("iterator"),
-                jni_sig!("()Ljava/util/Iterator;"),
-                &[],
-            )
-            .ok()?
-            .l()
-            .ok()?;
-        let mut paused = None;
-        while env
-            .call_method(&iterator, jni_str!("hasNext"), jni_sig!("()Z"), &[])
-            .ok()?
-            .z()
-            .ok()?
-        {
-            let record = env
-                .call_method(
-                    &iterator,
-                    jni_str!("next"),
-                    jni_sig!("()Ljava/lang/Object;"),
-                    &[],
-                )
-                .ok()?
-                .l()
-                .ok()?;
-            let activity = env
-                .get_field(
-                    &record,
-                    jni_str!("activity"),
-                    jni_sig!("Landroid/app/Activity;"),
-                )
-                .and_then(|value| value.l())
-                .ok()?;
-            if activity.is_null() {
-                continue;
-            }
-            let paused_now = env
-                .get_field(&record, jni_str!("paused"), jni_sig!("Z"))
-                .and_then(|value| value.z())
-                .ok()?;
-            if !paused_now {
-                return Some(activity);
-            }
-            paused.get_or_insert(activity);
+async fn within<T>(future: impl Future<Output = T>, window: Duration) -> Option<T> {
+    let mut expired = off_thread(move || {
+        thread::sleep(window);
+        Ok(())
+    });
+    let mut future = pin!(future);
+    poll_fn(|cx| {
+        if let Poll::Ready(answer) = future.as_mut().poll(cx) {
+            return Poll::Ready(Some(answer));
         }
-        paused
-    })();
-    if walked.is_none() {
-        clear_pending(env);
-    }
-    walked
-}
-
-fn permission_granted(
-    env: &mut Env<'_>,
-    context: &JObject<'_>,
-    permission: &JObject<'_>,
-) -> Result<bool, RecorderError> {
-    Ok(env
-        .call_method(
-            context,
-            jni_str!("checkSelfPermission"),
-            jni_sig!("(Ljava/lang/String;)I"),
-            &[JValue::Object(permission)],
-        )?
-        .i()?
-        == PERMISSION_GRANTED)
-}
-
-fn permission_now(env: &mut Env<'_>) -> Result<PermissionState, RecorderError> {
-    if sdk_int(env)? < SDK_WITH_RUNTIME_PERMISSIONS {
-        return Ok(PermissionState::Granted);
-    }
-    let context = app_context(env)?;
-    let permission: JObject<'_> = JString::from_str(env, RECORD_AUDIO)?.into();
-    if permission_granted(env, &context, &permission)? {
-        return Ok(PermissionState::Granted);
-    }
-    let state = match current_activity(env) {
-        Some(activity) => {
-            let rationale = env
-                .call_method(
-                    &activity,
-                    jni_str!("shouldShowRequestPermissionRationale"),
-                    jni_sig!("(Ljava/lang/String;)Z"),
-                    &[JValue::Object(&permission)],
-                )?
-                .z()?;
-            if rationale {
-                PermissionState::Denied
-            } else {
-                PermissionState::Undetermined
-            }
-        }
-        None => PermissionState::Undetermined,
-    };
-    Ok(state)
-}
-
-fn ask_permission(env: &mut Env<'_>) -> Result<PermissionState, RecorderError> {
-    if sdk_int(env)? < SDK_WITH_RUNTIME_PERMISSIONS {
-        return Ok(PermissionState::Granted);
-    }
-    let context = app_context(env)?;
-    let permission: JObject<'_> = JString::from_str(env, RECORD_AUDIO)?.into();
-    if permission_granted(env, &context, &permission)? {
-        return Ok(PermissionState::Granted);
-    }
-    let Some(activity) = current_activity(env) else {
-        return Ok(PermissionState::Denied);
-    };
-    let element = JString::from_str(env, RECORD_AUDIO)?;
-    let requested = JObjectArray::<JString>::new(env, 1, &element)?;
-    env.call_method(
-        &activity,
-        jni_str!("requestPermissions"),
-        jni_sig!("([Ljava/lang/String;I)V"),
-        &[
-            JValue::Object(requested.as_ref()),
-            JValue::Int(REQUEST_CODE),
-        ],
-    )?;
-    let began = Instant::now();
-    loop {
-        if permission_granted(env, &context, &permission)? {
-            return Ok(PermissionState::Granted);
-        }
-        let rationale = env
-            .call_method(
-                &activity,
-                jni_str!("shouldShowRequestPermissionRationale"),
-                jni_sig!("(Ljava/lang/String;)Z"),
-                &[JValue::Object(&permission)],
-            )?
-            .z()?;
-        if rationale {
-            return Ok(PermissionState::Denied);
-        }
-        if began.elapsed() >= REQUEST_WINDOW {
-            return Err(RecorderError::new(ErrorKind::Cancelled));
-        }
-        thread::sleep(REQUEST_POLL);
-    }
-}
-
-fn device_label(env: &mut Env<'_>, device: &JObject<'_>) -> Result<Option<String>, RecorderError> {
-    let name = env
-        .call_method(
-            device,
-            jni_str!("getProductName"),
-            jni_sig!("()Ljava/lang/CharSequence;"),
-            &[],
-        )?
-        .l()?;
-    if name.is_null() {
-        return Ok(None);
-    }
-    let text = env
-        .call_method(
-            &name,
-            jni_str!("toString"),
-            jni_sig!("()Ljava/lang/String;"),
-            &[],
-        )?
-        .l()?;
-    let text = env.cast_local::<JString>(text)?;
-    Ok(Some(text.try_to_string(env)?))
+        expired.as_mut().poll(cx).map(|_| None)
+    })
+    .await
 }
 
 fn input_devices(env: &mut Env<'_>) -> Result<Vec<InputDevice>, RecorderError> {
+    let mut found = Vec::new();
+    for_each_input(env, |env, device, id| {
+        let name = env
+            .call_method(
+                device,
+                jni_str!("getProductName"),
+                jni_sig!("()Ljava/lang/CharSequence;"),
+                &[],
+            )?
+            .l()?;
+        let label = if name.is_null() {
+            None
+        } else {
+            let text = env
+                .call_method(
+                    &name,
+                    jni_str!("toString"),
+                    jni_sig!("()Ljava/lang/String;"),
+                    &[],
+                )?
+                .l()?;
+            let text = env.cast_local::<JString>(text)?;
+            Some(text.try_to_string(env)?)
+        };
+        found.push(InputDevice {
+            id: id.to_string(),
+            label,
+        });
+        Ok(false)
+    })?;
+    Ok(found)
+}
+
+fn for_each_input<'local>(
+    env: &mut Env<'local>,
+    mut visit: impl FnMut(&mut Env<'local>, &JObject<'local>, jint) -> Result<bool, RecorderError>,
+) -> Result<Option<JObject<'local>>, RecorderError> {
     let context = app_context(env)?;
-    let manager = system_service(env, &context, "audio")?;
+    let service: JObject<'_> = JString::from_str(env, "audio")?.into();
+    let manager = env
+        .call_method(
+            &context,
+            jni_str!("getSystemService"),
+            jni_sig!("(Ljava/lang/String;)Ljava/lang/Object;"),
+            &[JValue::Object(&service)],
+        )?
+        .l()?;
     let devices = env
         .call_method(
             &manager,
@@ -428,519 +175,444 @@ fn input_devices(env: &mut Env<'_>) -> Result<Vec<InputDevice>, RecorderError> {
             &[JValue::Object(&devices)],
         )?
         .l()?;
-    let iterator = env
-        .call_method(
-            &list,
-            jni_str!("iterator"),
-            jni_sig!("()Ljava/util/Iterator;"),
-            &[],
-        )?
-        .l()?;
-    let mut found = Vec::new();
-    while env
-        .call_method(&iterator, jni_str!("hasNext"), jni_sig!("()Z"), &[])?
-        .z()?
-    {
+    let count = env
+        .call_method(&list, jni_str!("size"), jni_sig!("()I"), &[])?
+        .i()?;
+    for index in 0..count {
         let device = env
             .call_method(
-                &iterator,
-                jni_str!("next"),
-                jni_sig!("()Ljava/lang/Object;"),
-                &[],
+                &list,
+                jni_str!("get"),
+                jni_sig!("(I)Ljava/lang/Object;"),
+                &[JValue::Int(index)],
             )?
             .l()?;
-        if device.is_null() {
-            continue;
-        }
         let id = env
             .call_method(&device, jni_str!("getId"), jni_sig!("()I"), &[])?
             .i()?;
-        let label = device_label(env, &device)?;
-        found.push(InputDevice {
-            id: id.to_string(),
-            label,
-        });
-    }
-    Ok(found)
-}
-
-struct Shared {
-    stop: AtomicBool,
-    paused: AtomicBool,
-    done: AtomicBool,
-    frames: AtomicU64,
-    level: Mutex<Amplitude>,
-    samples: Mutex<Vec<i16>>,
-    failure: Mutex<Option<RecorderError>>,
-}
-
-impl Shared {
-    fn new() -> Self {
-        Self {
-            stop: AtomicBool::new(false),
-            paused: AtomicBool::new(false),
-            done: AtomicBool::new(false),
-            frames: AtomicU64::new(0),
-            level: Mutex::new(Amplitude::default()),
-            samples: Mutex::new(Vec::new()),
-            failure: Mutex::new(None),
+        if visit(env, &device, id)? {
+            return Ok(Some(device));
         }
     }
+    Ok(None)
 }
 
-struct Recording {
-    config: RecordConfig,
-    shared: Arc<Shared>,
-    handle: JoinHandle<()>,
-}
-
-fn fail(shared: &Shared, failure: RecorderError) {
-    let mut slot = lock(&shared.failure);
-    if slot.is_none() {
-        *slot = Some(failure);
+fn foreground_service(env: &mut Env<'_>, run: bool) -> Result<(), RecorderError> {
+    let context = app_context(env)?;
+    let intent = env.new_object(jni_str!("android/content/Intent"), jni_sig!("()V"), &[])?;
+    let class: JObject<'_> = JString::from_str(env, SERVICE)?.into();
+    env.call_method(
+        &intent,
+        jni_str!("setClassName"),
+        jni_sig!("(Landroid/content/Context;Ljava/lang/String;)Landroid/content/Intent;"),
+        &[JValue::Object(&context), JValue::Object(&class)],
+    )?;
+    let started = if run {
+        env.call_method(
+            &context,
+            jni_str!("startForegroundService"),
+            jni_sig!("(Landroid/content/Intent;)Landroid/content/ComponentName;"),
+            &[JValue::Object(&intent)],
+        )?
+        .l()?
+    } else {
+        let action: JObject<'_> = JString::from_str(env, STOP_SERVICE)?.into();
+        env.call_method(
+            &intent,
+            jni_str!("setAction"),
+            jni_sig!("(Ljava/lang/String;)Landroid/content/Intent;"),
+            &[JValue::Object(&action)],
+        )?;
+        env.call_method(
+            &context,
+            jni_str!("startService"),
+            jni_sig!("(Landroid/content/Intent;)Landroid/content/ComponentName;"),
+            &[JValue::Object(&intent)],
+        )?
+        .l()?
+    };
+    if started.is_null() {
+        return Err(RecorderError::new(ErrorKind::NotAvailable));
     }
+    Ok(())
 }
 
-struct Resampler {
-    channels: usize,
-    step: f64,
-    position: f64,
-    tail: Vec<i16>,
+struct Microphone<'local> {
+    recorder: JObject<'local>,
+    rate: u32,
+    buffer: JShortArray<'local>,
+    length: usize,
 }
 
-impl Resampler {
-    fn new(source: u32, target: u32, channels: usize) -> Self {
-        Self {
-            channels,
-            step: if target == 0 {
-                1.0
-            } else {
-                f64::from(source) / f64::from(target)
-            },
-            position: 0.0,
-            tail: Vec::new(),
-        }
-    }
-
-    fn run(&mut self, input: &[i16], output: &mut Vec<i16>) {
-        let channels = self.channels;
-        let frames = input.len() / channels;
-        while self.position < frames as f64 {
-            let whole = self.position.floor() as usize;
-            let part = self.position - whole as f64;
-            let after = &input[whole * channels..(whole + 1) * channels];
-            let before = if whole > 0 {
-                &input[(whole - 1) * channels..whole * channels]
-            } else if self.tail.len() == channels {
-                &self.tail
-            } else {
-                after
-            };
-            for channel in 0..channels {
-                let start = f64::from(before[channel]);
-                let end = f64::from(after[channel]);
-                output.push((start + (end - start) * part).round() as i16);
-            }
-            self.position += self.step;
-        }
-        self.position -= frames as f64;
-        if frames > 0 {
-            self.tail = input[input.len() - channels..].to_vec();
-        }
-    }
-}
-
-fn note_level(shared: &Shared, samples: &[i16]) {
-    let mut peak = 0.0f32;
-    let mut sum = 0.0f32;
-    for sample in samples {
-        let level = (f32::from(*sample) / 32767.0).abs();
-        peak = peak.max(level);
-        sum += level;
-    }
-    if samples.is_empty() {
-        return;
-    }
-    let average = (sum / samples.len() as f32).clamp(0.0, 1.0);
-    let mut level = lock(&shared.level);
-    level.average += (average - level.average) * 0.25;
-    level.peak = peak.min(1.0);
-}
-
-fn clear_pending(env: &Env<'_>) {
-    if env.exception_check() {
+fn release(env: &mut Env<'_>, recorder: &JObject<'_>) {
+    env.exception_clear();
+    if env
+        .call_method(recorder, jni_str!("release"), jni_sig!("()V"), &[])
+        .is_err()
+    {
         env.exception_clear();
     }
 }
 
-fn release(env: &mut Env<'_>, recorder: &JObject<'_>) {
-    clear_pending(env);
+fn min_buffer(env: &mut Env<'_>, rate: u32, channels: jint) -> Result<jint, RecorderError> {
+    Ok(env
+        .call_static_method(
+            jni_str!("android/media/AudioRecord"),
+            jni_str!("getMinBufferSize"),
+            jni_sig!("(III)I"),
+            &[
+                JValue::Int(rate as jint),
+                JValue::Int(channels),
+                JValue::Int(ENCODING_PCM_16BIT),
+            ],
+        )?
+        .i()?)
+}
+
+fn start_recording(env: &mut Env<'_>, recorder: &JObject<'_>) -> Result<(), RecorderError> {
+    env.call_method(recorder, jni_str!("startRecording"), jni_sig!("()V"), &[])?;
     let state = env
         .call_method(
             recorder,
             jni_str!("getRecordingState"),
             jni_sig!("()I"),
             &[],
-        )
-        .and_then(|value| value.i())
-        .unwrap_or(0);
-    clear_pending(env);
-    if state == RECORDSTATE_RECORDING {
-        let _ = env.call_method(recorder, jni_str!("stop"), jni_sig!("()V"), &[]);
+        )?
+        .i()?;
+    if state != RECORDSTATE_RECORDING {
+        return Err(RecorderError::new(ErrorKind::NotAvailable));
     }
-    clear_pending(env);
-    let _ = env.call_method(recorder, jni_str!("release"), jni_sig!("()V"), &[]);
+    Ok(())
 }
 
-fn open_recorder<'local>(
+fn configure(
+    env: &mut Env<'_>,
+    recorder: &JObject<'_>,
+    device: Option<jint>,
+) -> Result<u32, RecorderError> {
+    let state = env
+        .call_method(recorder, jni_str!("getState"), jni_sig!("()I"), &[])?
+        .i()?;
+    if state != STATE_INITIALIZED {
+        return Err(RecorderError::new(ErrorKind::NotAvailable));
+    }
+    if let Some(wanted) = device {
+        let found = for_each_input(env, |_, _, id| Ok(id == wanted))?
+            .ok_or_else(|| RecorderError::new(ErrorKind::NotAvailable))?;
+        let accepted = env
+            .call_method(
+                recorder,
+                jni_str!("setPreferredDevice"),
+                jni_sig!("(Landroid/media/AudioDeviceInfo;)Z"),
+                &[JValue::Object(&found)],
+            )?
+            .z()?;
+        if !accepted {
+            return Err(RecorderError::new(ErrorKind::NotAvailable));
+        }
+    }
+    start_recording(env, recorder)?;
+    let rate = env
+        .call_method(recorder, jni_str!("getSampleRate"), jni_sig!("()I"), &[])?
+        .i()?;
+    Ok(rate as u32)
+}
+
+fn open_microphone<'local>(
     env: &mut Env<'local>,
-    config: &RecordConfig,
-) -> Result<(JObject<'local>, u32, JShortArray<'local>, usize), RecorderError> {
-    let channel_config = if config.channels == 2 {
+    wanted_rate: u32,
+    channels: u16,
+    device: Option<jint>,
+) -> Result<Microphone<'local>, RecorderError> {
+    let mask = if channels == 2 {
         CHANNEL_IN_STEREO
     } else {
         CHANNEL_IN_MONO
     };
-    let min = env
-        .call_static_method(
-            jni_str!("android/media/AudioRecord"),
-            jni_str!("getMinBufferSize"),
-            jni_sig!("(III)I"),
-            &[
-                JValue::Int(config.sample_rate as jint),
-                JValue::Int(channel_config),
-                JValue::Int(ENCODING_PCM_16BIT),
-            ],
-        )?
-        .i()?;
-    if min < 0 {
-        return Err(if min == ERROR_BAD_VALUE {
-            RecorderError::new(ErrorKind::InvalidArgument)
-        } else {
-            RecorderError::new(ErrorKind::FormatNotSupported)
-        }
-        .with_status(i64::from(min)));
+    let mut rate = wanted_rate;
+    let mut minimum = min_buffer(env, rate, mask)?;
+    if minimum <= 0 {
+        rate = FALLBACK_RATE;
+        minimum = min_buffer(env, rate, mask)?;
     }
-    let bytes = min.saturating_mul(2);
-    let buffer_shorts = min as usize;
+    if minimum <= 0 {
+        return Err(
+            RecorderError::new(ErrorKind::FormatNotSupported).with_status(i64::from(minimum))
+        );
+    }
     let recorder = env.new_object(
         jni_str!("android/media/AudioRecord"),
         jni_sig!("(IIIII)V"),
         &[
             JValue::Int(AUDIO_SOURCE_MIC),
-            JValue::Int(config.sample_rate as jint),
-            JValue::Int(channel_config),
+            JValue::Int(rate as jint),
+            JValue::Int(mask),
             JValue::Int(ENCODING_PCM_16BIT),
-            JValue::Int(bytes),
+            JValue::Int(minimum.saturating_mul(4)),
         ],
     )?;
-    let state = env
-        .call_method(&recorder, jni_str!("getState"), jni_sig!("()I"), &[])
-        .and_then(|value| value.i());
-    let state = match state {
-        Ok(state) => state,
+    let length = minimum as usize / 2;
+    let opened = configure(env, &recorder, device).and_then(|rate| {
+        let buffer = JShortArray::new(env, length)?;
+        Ok((rate, buffer))
+    });
+    match opened {
+        Ok((rate, buffer)) => Ok(Microphone {
+            recorder,
+            rate,
+            buffer,
+            length,
+        }),
         Err(error) => {
             release(env, &recorder);
-            return Err(RecorderError::from(error));
+            Err(error)
         }
-    };
-    if state != STATE_INITIALIZED {
-        release(env, &recorder);
-        return Err(RecorderError::new(ErrorKind::NotAvailable));
     }
-    if let Err(error) = env.call_method(&recorder, jni_str!("startRecording"), jni_sig!("()V"), &[])
-    {
-        release(env, &recorder);
-        return Err(RecorderError::from(error));
-    }
-    let actual = env
-        .call_method(&recorder, jni_str!("getSampleRate"), jni_sig!("()I"), &[])
-        .and_then(|value| value.i());
-    let actual = match actual {
-        Ok(actual) => actual,
-        Err(error) => {
-            release(env, &recorder);
-            return Err(RecorderError::from(error));
-        }
-    };
-    let buffer = match JShortArray::new(env, buffer_shorts) {
-        Ok(buffer) => buffer,
-        Err(error) => {
-            release(env, &recorder);
-            return Err(RecorderError::from(error));
-        }
-    };
-    Ok((recorder, actual as u32, buffer, buffer_shorts))
 }
 
-fn record(
+#[derive(Default)]
+struct Flags {
+    paused: AtomicBool,
+    stopped: AtomicBool,
+}
+
+struct Request {
+    rate: u32,
+    channels: u16,
+    device: Option<jint>,
+}
+
+fn read(
     env: &mut Env<'_>,
-    config: &RecordConfig,
-    sink: &ChunkSink,
-    shared: &Shared,
-    answered: &mpsc::Sender<Result<(), RecorderError>>,
+    microphone: &Microphone<'_>,
+    samples: &mut [jshort],
+) -> Result<usize, RecorderError> {
+    let read = env
+        .call_method(
+            &microphone.recorder,
+            jni_str!("read"),
+            jni_sig!("([SIII)I"),
+            &[
+                JValue::Object(microphone.buffer.as_ref()),
+                JValue::Int(0),
+                JValue::Int(microphone.length as jint),
+                JValue::Int(READ_NON_BLOCKING),
+            ],
+        )?
+        .i()?;
+    let count = usize::try_from(read)
+        .map_err(|_| RecorderError::new(ErrorKind::Backend).with_status(i64::from(read)))?;
+    microphone
+        .buffer
+        .get_region(env, 0, &mut samples[..count])?;
+    Ok(count)
+}
+
+fn reopen<'local>(
+    env: &mut Env<'local>,
+    request: &Request,
+) -> Result<Microphone<'local>, RecorderError> {
+    open_microphone(env, request.rate, request.channels, request.device)
+        .inspect_err(|_| env.exception_clear())
+}
+
+fn capture(
+    env: &mut Env<'_>,
+    request: &Request,
+    flags: &Flags,
+    take: &Take,
+    opened: &mpsc::Sender<Result<(), RecorderError>>,
 ) -> Result<(), RecorderError> {
-    let (recorder, actual_rate, buffer, buffer_shorts) = match open_recorder(env, config) {
-        Ok(opened) => opened,
-        Err(error) => {
-            let _ = answered.send(Err(error.clone()));
-            return Err(error);
-        }
-    };
-    let _ = answered.send(Ok(()));
-    let channels = usize::from(config.channels.max(1));
-    let mut samples: Vec<jshort> = vec![0; buffer_shorts];
-    let mut resampler = Resampler::new(actual_rate, config.sample_rate, channels);
-    let file_output = matches!(config.output, Output::File { .. });
-    let mut outcome = Ok(());
-    loop {
-        if shared.stop.load(Ordering::Relaxed) {
-            break;
-        }
-        while shared.paused.load(Ordering::Relaxed) && !shared.stop.load(Ordering::Relaxed) {
-            thread::sleep(POLL);
-        }
-        if shared.stop.load(Ordering::Relaxed) {
-            break;
-        }
-        let read = env
-            .call_method(
-                &recorder,
-                jni_str!("read"),
-                jni_sig!("([SII)I"),
-                &[
-                    JValue::Object(buffer.as_ref()),
-                    JValue::Int(0),
-                    JValue::Int(buffer_shorts as jint),
-                ],
-            )
-            .and_then(|value| value.i());
-        let read = match read {
-            Ok(read) => read,
-            Err(error) => {
-                outcome = Err(RecorderError::from(error));
-                break;
+    let channels = request.channels.clamp(1, 2);
+    let first = reopen(env, request)?;
+    let mut samples: Vec<jshort> = vec![0; first.length];
+    let mut microphone = Some(first);
+    let mut watch = Watch::new(MOST_REOPENS, Instant::now());
+    let mut recording = true;
+    let _ = opened.send(Ok(()));
+    while !flags.stopped.load(Ordering::Acquire) {
+        let wanted = !flags.paused.load(Ordering::Acquire);
+        let mut broken = false;
+        let mut idle = true;
+        if wanted != recording {
+            recording = wanted;
+            if !wanted {
+                if let Some(old) = microphone.take() {
+                    release(env, &old.recorder);
+                }
+            } else {
+                // why: some vendor audio HALs crash when a stopped AudioRecord is started again.
+                match reopen(env, request) {
+                    Ok(fresh) => {
+                        samples.resize(fresh.length, 0);
+                        microphone = Some(fresh);
+                    }
+                    Err(_) => broken = true,
+                }
             }
-        };
-        if read < 0 {
-            outcome = Err(RecorderError::new(ErrorKind::Backend).with_status(i64::from(read)));
-            break;
         }
-        if read == 0 {
-            thread::sleep(POLL);
-            continue;
+        if wanted && let Some(current) = &microphone {
+            match read(env, current, &mut samples) {
+                Ok(0) => {}
+                Ok(count) => {
+                    idle = false;
+                    let floats: Vec<f32> = samples[..count]
+                        .iter()
+                        .map(|sample| f32::from(*sample) / 32768.0)
+                        .collect();
+                    take.push(&floats, current.rate, channels);
+                }
+                Err(_) => {
+                    env.exception_clear();
+                    broken = true;
+                }
+            }
         }
-        let count = read as usize;
-        if let Err(error) = buffer.get_region(env, 0, &mut samples[..count]) {
-            outcome = Err(RecorderError::from(error));
-            break;
-        }
-        let block = &samples[..count];
-        let mut delivered = Vec::new();
-        resampler.run(block, &mut delivered);
-        note_level(shared, block);
-        let frames = (delivered.len() / channels) as u64;
-        shared.frames.fetch_add(frames, Ordering::Relaxed);
-        if file_output {
-            lock(&shared.samples).extend_from_slice(&delivered);
-        }
-        sink(AudioChunk {
-            data: delivered,
-            sample_rate: config.sample_rate,
-            channels: config.channels,
+        watch.check(take, broken, Instant::now(), || {
+            if let Some(old) = microphone.take() {
+                release(env, &old.recorder);
+            }
+            let fresh = reopen(env, request)?;
+            samples.resize(fresh.length, 0);
+            microphone = Some(fresh);
+            recording = true;
+            Ok(())
         });
-    }
-    release(env, &recorder);
-    outcome
-}
-
-fn reader_thread(
-    config: RecordConfig,
-    sink: ChunkSink,
-    shared: Arc<Shared>,
-    answered: mpsc::Sender<Result<(), RecorderError>>,
-) {
-    let reader = Arc::clone(&shared);
-    let answer = attached(move |env| record(env, &config, &sink, &reader, &answered));
-    if let Err(failure) = answer {
-        fail(&shared, failure);
-    }
-    shared.done.store(true, Ordering::Relaxed);
-}
-
-fn end(handle: JoinHandle<()>, shared: &Shared) -> Result<(), RecorderError> {
-    shared.stop.store(true, Ordering::Relaxed);
-    let began = Instant::now();
-    while !shared.done.load(Ordering::Relaxed) {
-        let waited = began.elapsed();
-        if waited >= JOIN_WINDOW {
-            return Err(
-                RecorderError::new(ErrorKind::Backend).with_status(waited.as_millis() as i64)
-            );
+        if idle {
+            thread::sleep(POLL);
         }
-        thread::sleep(POLL);
     }
-    let _ = handle.join();
+    if let Some(current) = &microphone {
+        release(env, &current.recorder);
+    }
     Ok(())
 }
 
-fn duration_ms(frames: u64, rate: u32) -> u64 {
-    if rate == 0 {
-        0
-    } else {
-        (frames * 1000 + u64::from(rate) / 2) / u64::from(rate)
-    }
+struct AudioInput {
+    flags: Arc<Flags>,
+    finished: mpsc::Receiver<()>,
+    reader: Option<JoinHandle<()>>,
+    background: bool,
 }
 
-fn failure_of(shared: &Shared) -> Option<RecorderError> {
-    lock(&shared.failure).clone()
-}
-
-pub(crate) struct NativeBackend;
-
-impl Backend for NativeBackend {
-    fn check_permissions(&self) -> BackendFuture<'_, Result<PermissionState, RecorderError>> {
-        dispatched(permission_now)
-    }
-
-    fn request_permissions(&self) -> BackendFuture<'_, Result<PermissionState, RecorderError>> {
-        dispatched(ask_permission)
-    }
-
-    fn list_input_devices(&self) -> BackendFuture<'_, Result<Vec<InputDevice>, RecorderError>> {
-        dispatched(input_devices)
-    }
-
-    fn is_encoder_supported(
-        &self,
-        encoder: Encoder,
-    ) -> BackendFuture<'_, Result<bool, RecorderError>> {
-        Box::pin(async move { Ok(matches!(encoder, Encoder::Wav | Encoder::Pcm16bits)) })
-    }
-
-    fn start(&self, config: &RecordConfig, sink: ChunkSink) -> Result<(), RecorderError> {
-        let mut slot = lock(&RECORDING);
-        if slot.is_some() {
-            return Err(RecorderError::new(ErrorKind::InProgress));
-        }
-        let shared = Arc::new(Shared::new());
-        let (answered, listening) = mpsc::channel();
-        let reader = Arc::clone(&shared);
-        let thread_config = config.clone();
-        let handle = thread::Builder::new()
-            .name("nsh-microphone-android".to_owned())
-            .spawn(move || reader_thread(thread_config, sink, reader, answered))
-            .map_err(|_| RecorderError::new(ErrorKind::Backend))?;
-        match listening.recv_timeout(START_WINDOW) {
-            Ok(Ok(())) => {
-                *slot = Some(Recording {
-                    config: config.clone(),
-                    shared,
-                    handle,
-                });
-                Ok(())
-            }
-            Ok(Err(error)) => {
-                let _ = end(handle, &shared);
-                Err(error)
-            }
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                shared.stop.store(true, Ordering::Relaxed);
-                let _ = end(handle, &shared);
-                Err(RecorderError::new(ErrorKind::Backend))
-            }
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                let _ = handle.join();
-                Err(RecorderError::new(ErrorKind::Backend))
-            }
-        }
-    }
-
-    fn pause(&self) -> Result<(), RecorderError> {
-        let slot = lock(&RECORDING);
-        let Some(recording) = slot.as_ref() else {
-            return Err(RecorderError::new(ErrorKind::InvalidState));
-        };
-        if let Some(failure) = failure_of(&recording.shared) {
-            return Err(failure);
-        }
-        recording.shared.paused.store(true, Ordering::Relaxed);
+impl Input for AudioInput {
+    fn pause(&mut self) -> Result<(), RecorderError> {
+        self.flags.paused.store(true, Ordering::Release);
         Ok(())
     }
 
-    fn resume(&self) -> Result<(), RecorderError> {
-        let slot = lock(&RECORDING);
-        let Some(recording) = slot.as_ref() else {
-            return Err(RecorderError::new(ErrorKind::InvalidState));
-        };
-        if let Some(failure) = failure_of(&recording.shared) {
-            return Err(failure);
-        }
-        recording.shared.paused.store(false, Ordering::Relaxed);
+    fn resume(&mut self) -> Result<(), RecorderError> {
+        self.flags.paused.store(false, Ordering::Release);
         Ok(())
     }
+}
 
-    fn amplitude(&self) -> BackendFuture<'_, Result<Amplitude, RecorderError>> {
+impl Drop for AudioInput {
+    fn drop(&mut self) {
+        self.flags.stopped.store(true, Ordering::Release);
+        if !matches!(
+            self.finished.recv_timeout(STOP_WINDOW),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ) && let Some(reader) = self.reader.take()
+        {
+            let _ = reader.join();
+        }
+        if self.background {
+            let _ = java(|env| foreground_service(env, false));
+        }
+    }
+}
+
+fn open_input(config: &RecordConfig, take: Arc<Take>) -> Result<AudioInput, RecorderError> {
+    let device = match &config.device_id {
+        Some(id) => Some(
+            id.parse::<jint>()
+                .map_err(|_| RecorderError::new(ErrorKind::NotAvailable))?,
+        ),
+        None => None,
+    };
+    if config.background {
+        if !cfg!(feature = "background") {
+            return Err(RecorderError::new(ErrorKind::NotAvailable));
+        }
+        java(|env| foreground_service(env, true))?;
+    }
+    let request = Request {
+        rate: config.sample_rate,
+        channels: config.channels,
+        device,
+    };
+    let flags = Arc::new(Flags::default());
+    let (opened, opening) = mpsc::channel();
+    let (finish, finished) = mpsc::channel();
+    let shared = Arc::clone(&flags);
+    let reader = thread::Builder::new()
+        .name("nsh-microphone-android".to_owned())
+        .spawn(move || {
+            let outcome = java(|env| capture(env, &request, &shared, &take, &opened));
+            if let Err(error) = outcome {
+                let _ = opened.send(Err(error.clone()));
+                take.fail(error);
+            }
+            let _ = finish.send(());
+        });
+    let mut input = AudioInput {
+        flags,
+        finished,
+        reader: None,
+        background: config.background,
+    };
+    input.reader = Some(reader.map_err(RecorderError::from_io)?);
+    opening
+        .recv_timeout(START_WINDOW)
+        .map_err(|_| RecorderError::new(ErrorKind::Backend))??;
+    Ok(input)
+}
+
+pub(super) struct Android;
+
+impl Platform for Android {
+    fn check_permissions(&self) -> Answer<'_, PermissionState> {
+        let answer = match permissions::state(RECORD_AUDIO) {
+            Ok(Permission::Granted) => Ok(PermissionState::Granted),
+            Ok(Permission::Denied | Permission::Undeclared) => Ok(PermissionState::Denied),
+            Ok(_) => Ok(PermissionState::Undetermined),
+            Err(error) => Err(prompt_error(error)),
+        };
+        Box::pin(ready(answer))
+    }
+
+    fn request_permissions(&self) -> Answer<'_, PermissionState> {
+        let asked = permissions::request(&[RECORD_AUDIO]);
         Box::pin(async move {
-            let slot = lock(&RECORDING);
-            let Some(recording) = slot.as_ref() else {
-                return Err(RecorderError::new(ErrorKind::InvalidState));
-            };
-            if let Some(failure) = failure_of(&recording.shared) {
-                return Err(failure);
-            }
-            Ok(*lock(&recording.shared.level))
+            let states = within(asked, PROMPT_WINDOW)
+                .await
+                .ok_or_else(|| RecorderError::new(ErrorKind::Cancelled))?
+                .map_err(prompt_error)?;
+            Ok(match states.first() {
+                Some(Permission::Granted) => PermissionState::Granted,
+                _ => PermissionState::Denied,
+            })
         })
     }
 
-    fn stop(&self) -> BackendFuture<'_, Result<StoppedRecording, RecorderError>> {
-        dispatched(|_env| {
-            let recording = lock(&RECORDING).take();
-            let Some(recording) = recording else {
-                return Err(RecorderError::new(ErrorKind::InvalidState));
-            };
-            end(recording.handle, &recording.shared)?;
-            if let Some(failure) = failure_of(&recording.shared) {
-                return Err(failure);
-            }
-            match recording.config.output {
-                Output::File { path } => {
-                    let samples = std::mem::take(&mut *lock(&recording.shared.samples));
-                    write_wav(
-                        &path,
-                        recording.config.sample_rate,
-                        recording.config.channels,
-                        &samples,
-                    )
-                }
-                Output::Stream => {
-                    let frames = recording.shared.frames.load(Ordering::Relaxed);
-                    Ok(StoppedRecording {
-                        path: None,
-                        duration_ms: Some(duration_ms(frames, recording.config.sample_rate)),
-                    })
-                }
-            }
-        })
+    fn list_input_devices(&self) -> Answer<'_, Vec<InputDevice>> {
+        off_thread(|| java(input_devices))
     }
 
-    fn cancel(&self) -> BackendFuture<'_, Result<(), RecorderError>> {
-        dispatched(|_env| {
-            let recording = lock(&RECORDING).take();
-            let Some(recording) = recording else {
-                return Err(RecorderError::new(ErrorKind::InvalidState));
-            };
-            end(recording.handle, &recording.shared)?;
-            Ok(())
-        })
+    fn is_encoder_supported(&self, encoder: Encoder) -> Answer<'_, bool> {
+        off_thread(move || Ok(codec::supported(encoder)))
     }
 
-    fn dispose(&self) -> BackendFuture<'_, Result<(), RecorderError>> {
-        dispatched(|_env| {
-            if let Some(recording) = lock(&RECORDING).take() {
-                end(recording.handle, &recording.shared)?;
-            }
-            Ok(())
-        })
+    fn encoder(&self, config: &RecordConfig) -> Result<OpenEncoder, RecorderError> {
+        codec::encoder(config)
+    }
+
+    fn input(
+        &self,
+        config: &RecordConfig,
+        take: Arc<Take>,
+    ) -> Result<Box<dyn Input>, RecorderError> {
+        Ok(Box::new(open_input(config, take)?))
     }
 }

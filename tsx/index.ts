@@ -1,5 +1,5 @@
 export { Recorder, type RecordingState } from "./recorder";
-export { type ChunkSink, type RecorderBackend } from "./backend";
+export { type BackendEvent, type ChunkSink, type EventSink, type RecorderBackend } from "./backend";
 export { RecorderError, asRecorderError, recorderError, type RecorderErrorCode } from "./errors";
 export { memoryBackend, type MemoryRecorder, type MemoryRecorderConfig } from "./memory";
 export {
