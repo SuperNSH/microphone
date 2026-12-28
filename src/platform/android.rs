@@ -25,8 +25,9 @@ use nsh::permissions::{self, Permission, PermissionError};
 use crate::{
     error::{ErrorKind, RecorderError},
     options::{Encoder, InputDevice, PermissionState, RecordConfig},
-    session::{Answer, Input, Platform, Restarts, off_thread},
+    session::{Answer, Input, Platform, off_thread},
     take::{OpenEncoder, Take},
+    watch::Watch,
 };
 
 const AUDIO_SOURCE_MIC: jint = 1;
@@ -35,7 +36,7 @@ const CHANNEL_IN_STEREO: jint = 12;
 const ENCODING_PCM_16BIT: jint = 2;
 const STATE_INITIALIZED: jint = 1;
 const RECORDSTATE_RECORDING: jint = 3;
-const ERROR_DEAD_OBJECT: jint = -6;
+const READ_NON_BLOCKING: jint = 1;
 const GET_DEVICES_INPUTS: jint = 1;
 const FALLBACK_RATE: u32 = 48_000;
 const MOST_REOPENS: u32 = 3;
@@ -381,65 +382,43 @@ struct Request {
     device: Option<jint>,
 }
 
-fn read_until_stopped(
+fn read(
     env: &mut Env<'_>,
-    microphone: &mut Microphone<'_>,
-    flags: &Flags,
-    take: &Take,
-    channels: u16,
-) -> Result<Read, RecorderError> {
-    let mut samples: Vec<jshort> = vec![0; microphone.length];
-    let mut recording = true;
-    while !flags.stopped.load(Ordering::Acquire) {
-        if flags.paused.load(Ordering::Acquire) {
-            if recording {
-                env.call_method(&microphone.recorder, jni_str!("stop"), jni_sig!("()V"), &[])?;
-                recording = false;
-            }
-            thread::sleep(POLL);
-            continue;
-        }
-        if !recording {
-            start_recording(env, &microphone.recorder)?;
-            recording = true;
-        }
-        let read = env
-            .call_method(
-                &microphone.recorder,
-                jni_str!("read"),
-                jni_sig!("([SII)I"),
-                &[
-                    JValue::Object(microphone.buffer.as_ref()),
-                    JValue::Int(0),
-                    JValue::Int(microphone.length as jint),
-                ],
-            )?
-            .i()?;
-        match read {
-            ERROR_DEAD_OBJECT => return Ok(Read::DeviceLost),
-            0 => thread::sleep(POLL),
-            count if count > 0 => {
-                let count = count as usize;
-                microphone
-                    .buffer
-                    .get_region(env, 0, &mut samples[..count])?;
-                let floats: Vec<f32> = samples[..count]
-                    .iter()
-                    .map(|sample| f32::from(*sample) / 32768.0)
-                    .collect();
-                take.push(&floats, microphone.rate, channels);
-            }
-            error => {
-                return Err(RecorderError::new(ErrorKind::Backend).with_status(i64::from(error)));
-            }
-        }
-    }
-    Ok(Read::Stopped)
+    microphone: &Microphone<'_>,
+    samples: &mut [jshort],
+) -> Result<usize, RecorderError> {
+    let read = env
+        .call_method(
+            &microphone.recorder,
+            jni_str!("read"),
+            jni_sig!("([SIII)I"),
+            &[
+                JValue::Object(microphone.buffer.as_ref()),
+                JValue::Int(0),
+                JValue::Int(microphone.length as jint),
+                JValue::Int(READ_NON_BLOCKING),
+            ],
+        )?
+        .i()?;
+    let count = usize::try_from(read)
+        .map_err(|_| RecorderError::new(ErrorKind::Backend).with_status(i64::from(read)))?;
+    microphone
+        .buffer
+        .get_region(env, 0, &mut samples[..count])?;
+    Ok(count)
 }
 
-enum Read {
-    Stopped,
-    DeviceLost,
+fn halt(env: &mut Env<'_>, recorder: &JObject<'_>) -> Result<(), RecorderError> {
+    env.call_method(recorder, jni_str!("stop"), jni_sig!("()V"), &[])?;
+    Ok(())
+}
+
+fn reopen<'local>(
+    env: &mut Env<'local>,
+    request: &Request,
+) -> Result<Microphone<'local>, RecorderError> {
+    open_microphone(env, request.rate, request.channels, request.device)
+        .inspect_err(|_| env.exception_clear())
 }
 
 fn capture(
@@ -450,19 +429,68 @@ fn capture(
     opened: &mpsc::Sender<Result<(), RecorderError>>,
 ) -> Result<(), RecorderError> {
     let channels = request.channels.clamp(1, 2);
-    let mut reopened = Restarts::default();
-    loop {
-        let mut microphone = open_microphone(env, request.rate, request.channels, request.device)?;
-        let _ = opened.send(Ok(()));
-        let read = read_until_stopped(env, &mut microphone, flags, take, channels);
-        release(env, &microphone.recorder);
-        if let Read::Stopped = read? {
-            return Ok(());
+    let first = reopen(env, request)?;
+    let mut samples: Vec<jshort> = vec![0; first.length];
+    let mut microphone = Some(first);
+    let mut watch = Watch::new(MOST_REOPENS, Instant::now());
+    let mut recording = true;
+    let _ = opened.send(Ok(()));
+    while !flags.stopped.load(Ordering::Acquire) {
+        let wanted = !flags.paused.load(Ordering::Acquire);
+        let mut broken = false;
+        let mut idle = true;
+        if let Some(current) = &microphone {
+            let outcome = if wanted != recording {
+                recording = wanted;
+                if wanted {
+                    start_recording(env, &current.recorder)
+                } else {
+                    halt(env, &current.recorder)
+                }
+            } else {
+                Ok(())
+            };
+            let outcome = outcome.and_then(|()| {
+                if wanted {
+                    read(env, current, &mut samples)
+                } else {
+                    Ok(0)
+                }
+            });
+            match outcome {
+                Ok(0) => {}
+                Ok(count) => {
+                    idle = false;
+                    let floats: Vec<f32> = samples[..count]
+                        .iter()
+                        .map(|sample| f32::from(*sample) / 32768.0)
+                        .collect();
+                    take.push(&floats, current.rate, channels);
+                }
+                Err(_) => {
+                    env.exception_clear();
+                    broken = true;
+                }
+            }
         }
-        if !reopened.allow(MOST_REOPENS, Instant::now()) {
-            return Err(RecorderError::new(ErrorKind::NotAvailable));
+        watch.check(take, broken, Instant::now(), || {
+            if let Some(old) = microphone.take() {
+                release(env, &old.recorder);
+            }
+            let fresh = reopen(env, request)?;
+            samples.resize(fresh.length, 0);
+            microphone = Some(fresh);
+            recording = true;
+            Ok(())
+        });
+        if idle {
+            thread::sleep(POLL);
         }
     }
+    if let Some(current) = &microphone {
+        release(env, &current.recorder);
+    }
+    Ok(())
 }
 
 struct AudioInput {
