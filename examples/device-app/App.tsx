@@ -9,8 +9,11 @@ const recorder = new Recorder();
 const ALL: Encoder[] = ["aacLc", "aacEld", "aacHe", "amrNb", "amrWb", "flac", "opus", "pcm16bits", "vorbis", "wav"];
 
 const APPLE: Encoder[] = ["aacLc", "aacEld", "aacHe", "flac", "opus", "wav", "pcm16bits"];
+const ANDROID: Encoder[] = ["aacLc", "aacEld", "aacHe", "amrNb", "amrWb", "flac", "wav", "pcm16bits"];
+// why: Google's emulator image of Android 10 has no Opus encoder.
+const ANDROID_10 = 29;
 const REQUIRED: Record<string, Encoder[]> = {
-  android: ["aacLc", "aacEld", "aacHe", "amrNb", "amrWb", "flac", "opus", "wav", "pcm16bits"],
+  android: Number(platform.version) > ANDROID_10 ? [...ANDROID, "opus"] : ANDROID,
   ios: APPLE,
   macos: APPLE,
   linux: ["aacLc", "flac", "opus", "vorbis", "wav", "pcm16bits"],
