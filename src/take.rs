@@ -2,14 +2,15 @@ use std::{
     path::PathBuf,
     sync::{Arc, Mutex, MutexGuard, PoisonError, Weak, mpsc},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use crate::{
     backend::{BackendEvent, ChunkSink, EventSink},
     error::{ErrorKind, RecorderError},
     options::{Amplitude, AudioChunk, RecordConfig, StoppedRecording},
-    pipeline::Pipeline,
+    pipeline::{Pipeline, unheard},
+    watch::STALL,
 };
 
 const OPEN_WINDOW: Duration = Duration::from_secs(10);
@@ -45,6 +46,10 @@ struct State {
     pipeline: Pipeline,
     paused: bool,
     closed: bool,
+    silenced: bool,
+    lost: bool,
+    pulses: u64,
+    heard: Instant,
     frames: u64,
     failure: Option<RecorderError>,
     writer: Option<Writer>,
@@ -129,6 +134,10 @@ impl Take {
                 pipeline: Pipeline::new(config.sample_rate, config.channels),
                 paused: true,
                 closed: false,
+                silenced: false,
+                lost: false,
+                pulses: 0,
+                heard: Instant::now(),
                 frames: 0,
                 failure: None,
                 writer: None,
@@ -175,7 +184,12 @@ impl Take {
     pub(crate) fn push(&self, input: &[f32], rate: u32, channels: u16) {
         let chunk = {
             let mut state = self.state();
-            if state.paused || state.closed || state.failure.is_some() {
+            if state.closed || state.failure.is_some() || input.is_empty() {
+                return;
+            }
+            state.pulses += 1;
+            state.heard = Instant::now();
+            if state.paused {
                 return;
             }
             let data = state.pipeline.process(input, rate, channels);
@@ -196,7 +210,12 @@ impl Take {
     }
 
     pub(crate) fn set_paused(&self, paused: bool) {
-        self.state().paused = paused;
+        let mut state = self.state();
+        state.paused = paused;
+        state.silenced = false;
+        if !paused {
+            state.heard = Instant::now();
+        }
     }
 
     #[cfg_attr(
@@ -214,6 +233,48 @@ impl Take {
         (self.events)(BackendEvent::Interrupted);
     }
 
+    pub(crate) fn report_silence(&self) {
+        {
+            let mut state = self.state();
+            if state.closed || state.paused {
+                return;
+            }
+            state.paused = true;
+            state.silenced = true;
+        }
+        (self.events)(BackendEvent::Interrupted);
+    }
+
+    pub(crate) fn over(&self) -> bool {
+        let state = self.state();
+        state.closed || state.failure.is_some()
+    }
+
+    pub(crate) fn expects_sound(&self) -> bool {
+        let state = self.state();
+        !state.closed && state.failure.is_none() && (!state.paused || state.silenced)
+    }
+
+    pub(crate) fn pulses(&self) -> u64 {
+        self.state().pulses
+    }
+
+    pub(crate) fn lose(&self) {
+        self.state().lost = true;
+    }
+
+    pub(crate) fn stopping(&self) {
+        if self.expects_sound() {
+            let mut state = self.state();
+            state.lost |= state.heard.elapsed() >= STALL;
+        }
+    }
+
+    fn unheard(&self) -> bool {
+        let state = self.state();
+        unheard(state.lost, state.frames, self.rate)
+    }
+
     pub(crate) fn fail(&self, error: RecorderError) {
         {
             let mut state = self.state();
@@ -221,6 +282,7 @@ impl Take {
                 return;
             }
             state.failure = Some(error.clone());
+            state.lost = true;
         }
         (self.events)(BackendEvent::Failed(error));
     }
@@ -230,7 +292,11 @@ impl Take {
     }
 
     pub(crate) fn lost_stream(&self) -> Option<RecorderError> {
-        if self.file { None } else { self.failure() }
+        if self.file || self.unheard() {
+            None
+        } else {
+            self.failure()
+        }
     }
 
     pub(crate) fn amplitude(&self) -> Result<Amplitude, RecorderError> {
@@ -242,6 +308,7 @@ impl Take {
     }
 
     pub(crate) fn finish(&self) -> Result<StoppedRecording, RecorderError> {
+        let unheard = self.unheard();
         let (writer, frames) = {
             let mut state = self.state();
             state.closed = true;
@@ -250,6 +317,9 @@ impl Take {
         let rate = u64::from(self.rate.max(1));
         let duration_ms = Some((frames * 1000 + rate / 2) / rate);
         let Some(writer) = writer else {
+            if unheard {
+                return Err(broken());
+            }
             return Ok(StoppedRecording {
                 path: None,
                 duration_ms,
@@ -259,10 +329,15 @@ impl Take {
             .commands
             .send(Command::Finish)
             .map_err(|_| broken())?;
-        writer
+        let ended = writer
             .done
             .recv_timeout(FINISH_WINDOW)
-            .map_err(|_| broken())??;
+            .map_err(|_| broken())
+            .and_then(|ended| ended);
+        if unheard {
+            return Err(broken());
+        }
+        ended?;
         Ok(StoppedRecording {
             path: Some(writer.path),
             duration_ms,

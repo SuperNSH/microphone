@@ -237,6 +237,7 @@ impl<P: Platform> Backend for Session<P> {
         let Some(active) = slot.take() else {
             return Box::pin(ready(Err(refused(ErrorKind::InvalidState))));
         };
+        active.take.stopping();
         if let Some(failure) = active.take.lost_stream() {
             *slot = Some(active);
             return Box::pin(ready(Err(failure)));

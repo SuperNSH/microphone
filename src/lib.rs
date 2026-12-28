@@ -21,6 +21,13 @@ mod session;
     target_os = "windows"
 ))]
 mod take;
+#[cfg(any(
+    target_vendor = "apple",
+    target_os = "android",
+    target_os = "linux",
+    target_os = "windows"
+))]
+mod watch;
 mod wav;
 
 use nsh_core::prelude::*;

@@ -97,6 +97,10 @@ pub(crate) struct Pipeline {
     level: Amplitude,
 }
 
+pub(crate) fn unheard(lost: bool, frames: u64, rate: u32) -> bool {
+    lost && frames < u64::from(rate / 5)
+}
+
 impl Pipeline {
     pub(crate) fn new(rate: u32, channels: u16) -> Self {
         Self {
@@ -167,6 +171,13 @@ fn remap(input: &[f32], from: usize, to: usize) -> Vec<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_lost_input_without_usable_sound_is_unheard() {
+        assert!(unheard(true, 328, 8_000));
+        assert!(!unheard(false, 328, 8_000));
+        assert!(!unheard(true, 1_600, 8_000));
+    }
 
     fn tone(hertz: f64, rate: u32, frames: usize) -> Vec<f32> {
         (0..frames)
