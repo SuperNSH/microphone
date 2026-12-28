@@ -22,7 +22,7 @@ use crate::{
         Amplitude, AudioChunk, Encoder, InputDevice, Output, PermissionState, RecordConfig,
         StoppedRecording,
     },
-    pipeline::Pipeline,
+    pipeline::{Pipeline, unheard},
     wav,
 };
 
@@ -652,16 +652,26 @@ async fn finish(active: Active) -> Result<StoppedRecording, RecorderError> {
     }
     let tail = active.take.borrow_mut().pipeline.tail();
     deliver(&active.take, tail);
-    let (samples, rate, channels, frames) = {
+    let (samples, rate, channels, frames, lost) = {
         let mut take = active.take.borrow_mut();
         take.closed = true;
-        (take.samples.take(), take.rate, take.channels, take.frames)
+        let lost = take.failure.is_some();
+        (
+            take.samples.take(),
+            take.rate,
+            take.channels,
+            take.frames,
+            lost,
+        )
     };
     let path = match (&active.graph.recorder, samples) {
         (Some(recorder), _) => Some(compressed(&active.graph, recorder).await?),
         (None, Some(samples)) => Some(wave(rate, channels, &samples)?),
         (None, None) => None,
     };
+    if unheard(lost, frames, rate) {
+        return Err(refused(ErrorKind::Backend));
+    }
     let rate = u64::from(rate.max(1));
     Ok(StoppedRecording {
         path,
@@ -750,9 +760,12 @@ impl Backend for WebBackend {
         let Some(active) = ACTIVE.with(|active| active.borrow_mut().take()) else {
             return Box::pin(ready(Err(refused(ErrorKind::InvalidState))));
         };
-        let lost = (!active.file)
-            .then(|| active.take.borrow().failure.clone())
-            .flatten();
+        let lost = {
+            let take = active.take.borrow();
+            take.failure
+                .clone()
+                .filter(|_| !active.file && !unheard(true, take.frames, take.rate))
+        };
         if let Some(error) = lost {
             ACTIVE.with(|slot| *slot.borrow_mut() = Some(active));
             return Box::pin(ready(Err(error)));
