@@ -408,11 +408,6 @@ fn read(
     Ok(count)
 }
 
-fn halt(env: &mut Env<'_>, recorder: &JObject<'_>) -> Result<(), RecorderError> {
-    env.call_method(recorder, jni_str!("stop"), jni_sig!("()V"), &[])?;
-    Ok(())
-}
-
 fn reopen<'local>(
     env: &mut Env<'local>,
     request: &Request,
@@ -439,25 +434,25 @@ fn capture(
         let wanted = !flags.paused.load(Ordering::Acquire);
         let mut broken = false;
         let mut idle = true;
-        if let Some(current) = &microphone {
-            let outcome = if wanted != recording {
-                recording = wanted;
-                if wanted {
-                    start_recording(env, &current.recorder)
-                } else {
-                    halt(env, &current.recorder)
+        if wanted != recording {
+            recording = wanted;
+            if !wanted {
+                if let Some(old) = microphone.take() {
+                    release(env, &old.recorder);
                 }
             } else {
-                Ok(())
-            };
-            let outcome = outcome.and_then(|()| {
-                if wanted {
-                    read(env, current, &mut samples)
-                } else {
-                    Ok(0)
+                // why: some vendor audio HALs crash when a stopped AudioRecord is started again.
+                match reopen(env, request) {
+                    Ok(fresh) => {
+                        samples.resize(fresh.length, 0);
+                        microphone = Some(fresh);
+                    }
+                    Err(_) => broken = true,
                 }
-            });
-            match outcome {
+            }
+        }
+        if wanted && let Some(current) = &microphone {
+            match read(env, current, &mut samples) {
                 Ok(0) => {}
                 Ok(count) => {
                     idle = false;
