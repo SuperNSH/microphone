@@ -75,6 +75,15 @@ fn device(wanted: Option<&str>) -> Result<Device, RecorderError> {
     found.ok_or_else(|| RecorderError::new(ErrorKind::NotAvailable))
 }
 
+fn paused(answer: Result<(), cpal::Error>) -> Result<(), RecorderError> {
+    match answer {
+        Err(error) if error.kind() != cpal::ErrorKind::UnsupportedOperation => {
+            Err(map_error(error))
+        }
+        _ => Ok(()),
+    }
+}
+
 struct Slot {
     stream: Option<Stream>,
     closed: bool,
@@ -188,7 +197,7 @@ impl Input for CpalInput {
     fn pause(&mut self) -> Result<(), RecorderError> {
         let mut slot = self.0.slot();
         if let Some(stream) = &slot.stream {
-            stream.pause().map_err(map_error)?;
+            paused(stream.pause())?;
         }
         slot.paused = true;
         Ok(())
@@ -234,6 +243,18 @@ pub(crate) fn open(wanted: Option<&str>, take: Arc<Take>) -> Result<Box<dyn Inpu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_input_that_cannot_pause_is_still_paused() {
+        let cannot = cpal::Error::new(cpal::ErrorKind::UnsupportedOperation);
+        assert!(paused(Err(cannot)).is_ok());
+        assert!(paused(Ok(())).is_ok());
+        let gone = cpal::Error::new(cpal::ErrorKind::DeviceNotAvailable);
+        assert_eq!(
+            paused(Err(gone)).map_err(|error| error.kind()),
+            Err(ErrorKind::NotAvailable)
+        );
+    }
 
     #[test]
     fn an_access_denial_from_windows_is_a_refused_permission() {
