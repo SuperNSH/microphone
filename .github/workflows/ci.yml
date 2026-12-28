@@ -373,10 +373,9 @@ jobs:
         with:
           toolchain: stable
           targets: wasm32-unknown-unknown
+      # why: the app has no lock file, so it builds with the newest wasm-bindgen, and NSH refuses a CLI of another version.
       - name: Install the wasm-bindgen CLI that NSH's web runtime needs
-        uses: taiki-e/install-action@3a3daafd3b7f23b8f65d9f5ba2db203fb59b79e2
-        with:
-          tool: wasm-bindgen@0.2.129
+        run: cargo install wasm-bindgen-cli --locked
       - name: Install Linux packages
         run: sudo apt-get update && sudo apt-get install -y $LINUX_PACKAGES
       - name: Install NSH
@@ -423,11 +422,10 @@ jobs:
         with:
           toolchain: stable
           targets: ${{ matrix.target == 'android' && 'aarch64-linux-android' || matrix.target == 'web' && 'wasm32-unknown-unknown' || matrix.target == 'ios-simulator' && 'aarch64-apple-ios-sim' || '' }}
+      # why: the app has no lock file, so it builds with the newest wasm-bindgen, and NSH refuses a CLI of another version.
       - name: Install the wasm-bindgen CLI that NSH's web runtime needs
         if: matrix.target == 'web'
-        uses: taiki-e/install-action@3a3daafd3b7f23b8f65d9f5ba2db203fb59b79e2
-        with:
-          tool: wasm-bindgen@0.2.129
+        run: cargo install wasm-bindgen-cli --locked
       - name: Install Linux packages
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y $LINUX_PACKAGES
