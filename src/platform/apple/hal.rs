@@ -1,7 +1,7 @@
 use std::{ffi::c_void, mem, ptr};
 
 use objc2::{Encoding, RefEncode, msg_send, rc::Retained};
-use objc2_avf_audio::AVAudioInputNode;
+use objc2_avf_audio::{AVAudioIONode, AVAudioInputNode};
 use objc2_foundation::NSString;
 
 use crate::{
@@ -33,8 +33,10 @@ struct ComponentInstance {
 
 // SAFETY: the encoding of AudioUnit, a pointer to this opaque struct.
 unsafe impl RefEncode for ComponentInstance {
-    const ENCODING_REF: Encoding =
-        Encoding::Pointer(&Encoding::Struct("OpaqueAudioComponentInstance", &[]));
+    const ENCODING_REF: Encoding = Encoding::Pointer(&Encoding::Struct(
+        "ComponentInstanceRecord",
+        &[Encoding::Array(1, &Encoding::LongLong)],
+    ));
 }
 
 #[link(name = "CoreAudio", kind = "framework")]
@@ -168,9 +170,13 @@ pub(super) fn find(uid: &str) -> Result<u32, RecorderError> {
         .ok_or_else(|| RecorderError::new(ErrorKind::NotAvailable))
 }
 
-pub(super) fn select(node: &AVAudioInputNode, device: u32) -> Result<(), RecorderError> {
+fn unit_of(node: &AVAudioIONode) -> *mut ComponentInstance {
     // SAFETY: `audioUnit` is a property of AVAudioIONode that returns the node's AudioUnit.
-    let unit: *mut ComponentInstance = unsafe { msg_send![node, audioUnit] };
+    unsafe { msg_send![node, audioUnit] }
+}
+
+pub(super) fn select(node: &AVAudioInputNode, device: u32) -> Result<(), RecorderError> {
+    let unit = unit_of(node);
     if unit.is_null() {
         return Err(RecorderError::new(ErrorKind::NotAvailable));
     }
@@ -193,7 +199,21 @@ pub(super) fn select(node: &AVAudioInputNode, device: u32) -> Result<(), Recorde
 
 #[cfg(test)]
 mod tests {
+    use objc2_avf_audio::AVAudioEngine;
+
     use super::*;
+
+    #[test]
+    fn a_node_hands_over_its_audio_unit() {
+        // SAFETY: a fresh engine and its own output node, which needs no microphone.
+        let (engine, output) = unsafe {
+            let engine = AVAudioEngine::new();
+            let output = engine.outputNode();
+            (engine, output)
+        };
+        let _ = unit_of(&output);
+        drop(engine);
+    }
 
     #[test]
     fn listed_devices_have_their_own_ids_and_an_unknown_one_is_refused() {

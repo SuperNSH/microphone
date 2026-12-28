@@ -277,15 +277,16 @@ jobs:
           xcrun simctl bootstatus "$udid" -b
           xcrun simctl privacy "$udid" grant microphone com.longbridge.nsh.host
           echo "SIMULATOR=$udid" >> "$GITHUB_ENV"
-      - name: Record through the Rust API on the iOS simulator
+      # why: iOS refuses the microphone to a program that is not an app, so only the app below records here.
+      - name: Test the crate on the iOS simulator
+        if: ${{ !cancelled() }}
+        run: CARGO_TARGET_AARCH64_APPLE_IOS_SIM_RUNNER="xcrun simctl spawn $SIMULATOR" cargo test -p nsh-microphone --all-features --target aarch64-apple-ios-sim --lib
+      - name: Record through TSX in an iOS simulator app
         if: ${{ !cancelled() }}
         run: |
           SwitchAudioSource -t input -s "BlackHole 2ch"
-          CARGO_TARGET_AARCH64_APPLE_IOS_SIM_RUNNER="xcrun simctl spawn $SIMULATOR" cargo test -p nsh-microphone --all-features --target aarch64-apple-ios-sim --lib --test device -- --include-ignored --test-threads=1
-      - name: Record through TSX in an iOS simulator app
-        if: ${{ !cancelled() }}
-        working-directory: examples/device-app
-        run: nsh test --target ios --device "$SIMULATOR" tests/device.test.tsx
+          cd examples/device-app
+          nsh test --target ios --device "$SIMULATOR" tests/device.test.tsx
 
   device-android:
     name: device (android ${{ matrix.api }})
