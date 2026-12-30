@@ -43,13 +43,13 @@ pub async fn pause_and_discard(recorder: &Recorder) -> Result<(), RecorderError>
 
 | Field | Default | Rule |
 |---|---|---|
-| `encoder` | `aacLc` | Use `wav` or `pcm16bits` |
+| `encoder` | `aacLc` | `wav` and `pcm16bits` work everywhere; ask `isEncoderSupported` before a compressed one |
 | `sampleRate` / `sample_rate` | 44100 | Not zero |
 | `channels` | 1 | 1 or 2 |
 | `bitRate` / `bit_rate` | 128000 | Not used for PCM |
 | `output` | stream | A file path must not be blank |
 
-Pass an absolute path your app can write to. A relative path resolves against the process's working directory.
+Pass an absolute path your app can write to. A relative path is saved in the app's data directory. On the web no file is written: `output.path` is ignored, `stop` returns a `blob:` URL, and `fetch` reads the bytes. Each file recording creates a new URL that holds its bytes in memory until you call `URL.revokeObjectURL(path)`. `background` is accepted and ignored on the web.
 
 ## Availability
 

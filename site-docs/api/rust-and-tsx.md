@@ -16,7 +16,7 @@ From `"nsh-microphone"`:
 
 From `"nsh-microphone/rust"`: `rustBackend`. From `"nsh-microphone/memory"`: `memoryBackend`, `MemoryRecorder`, `MemoryRecorderConfig`.
 
-`new Recorder({ backend? })` uses `rustBackend()` when you pass no backend.
+`new Recorder({ backend? })` uses `rustBackend()` when you pass no backend. On the web the same `rustBackend()` calls the crate compiled to WebAssembly; file output stops with a `blob:` URL instead of writing the requested path.
 
 | `Recorder` method | Purpose |
 |---|---|

@@ -284,6 +284,11 @@ jobs:
       - name: Record through TSX in an iOS simulator app
         if: ${{ !cancelled() }}
         run: |
+          # why: the booted simulator fills the default process limit, so the build's clang cannot spawn (EAGAIN).
+          echo "processes: $(ps -A | wc -l), per user: $(sysctl -n kern.maxprocperuid), shell: $(ulimit -u)"
+          sudo sysctl -w kern.maxproc=8000 kern.maxprocperuid=6000 || true
+          ulimit -u "$(ulimit -H -u)" || true
+          "$RUSTC_WRAPPER" daemon stop || true
           SwitchAudioSource -t input -s "BlackHole 2ch"
           cd examples/device-app
           nsh test --target ios --device "$SIMULATOR" tests/device.test.tsx

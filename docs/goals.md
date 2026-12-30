@@ -4,7 +4,7 @@ nsh-microphone records audio to a file or an in-memory stream for Native Shell a
 
 The reference behavior cited below was read from the checkouts in `.refs/` on 2026-11-09: Flutter `record` (`record/lib/src/record.dart` and `record_platform_interface`), `react-native-audio-api` (`core/AudioRecorder.ts`, `types.ts`, `system/types.ts`), and `cpal` (local master is 0.19.0; the pinned dependency is 0.18.2, whose published `Error`/`ErrorKind` surface and `Stream::pause`/`play` were verified on docs.rs).
 
-The behavior rows below were verified by CI run https://github.com/SuperNSH/microphone/actions/runs/44381766793: every job then in the workflow passed (format; rust on ubuntu, macos, windows; cross-check for iOS, iOS simulator, Android, wasm; typescript). The standardized workflow's rust and typescript jobs passed in run https://github.com/SuperNSH/microphone/actions/runs/47906625963; it adds the package check, the Rust example, demo packaging and Pages. Platform layers are compiled and linted in CI, not run on devices.
+The behavior rows below were verified by CI run https://github.com/SuperNSH/microphone/actions/runs/44381766793: every job then in the workflow passed (format; rust on ubuntu, macos, windows; cross-check for iOS, iOS simulator, Android, wasm; typescript). The standardized workflow's rust and typescript jobs passed in run https://github.com/SuperNSH/microphone/actions/runs/47906625963; it adds the package check, the Rust example, demo packaging and Pages. Platform layers are compiled and linted in CI; the device jobs run the real backends on virtual audio devices, emulators and headless Chrome with a fake microphone. Real hardware, real permission prompts, Firefox and Safari are unverified.
 
 Rust test names are in `tests/`. TypeScript tests are in `examples/tsx-app/tests/`.
 
@@ -12,13 +12,13 @@ Rust test names are in `tests/`. TypeScript tests are in `examples/tsx-app/tests
 
 - One recording API in two deliverables that stay in lockstep: the root crate `nsh-microphone` (library `nsh_microphone`) and `tsx/` (TypeScript). Same API names, same behavior, every behaviour tested in both languages.
 - The API follows the references: the recorder methods and `RecordConfig` from Flutter `record`, the permission vocabulary ("granted" / "denied" / "undetermined") from react-native-audio-api, and the encoder strings from `record`'s `AudioEncoder` plus Vorbis, which react-native-audio-api's `FileFormat.VorbisWebm` carries.
-- Platform split: one Apple layer (an AVAudioEngine input tap) serves iOS and macOS; Android records through `AudioRecord` over JNI; Windows and Linux use cpal 0.18.2; the web is an unsupported target answering `ERR_MICROPHONE_NOT_AVAILABLE`.
+- Platform split: one Apple layer (an AVAudioEngine input tap) serves iOS and macOS; Android records through `AudioRecord` over JNI; Windows and Linux use cpal 0.18.2; the web records through `src/platform/web.rs` with AudioWorklet and MediaRecorder, returning a `blob:` URL for file output.
 - The layout mirrors SuperNSH/biometrics: the crate at the root, `tsx/`, `tests/`, `docs/`, and three examples — a user-facing demo, a TSX test app and a Rust test app.
 - The crate doc's promise is the engineering rule: each call resolves exactly once — success, a coded failure, or a cancel.
 
 ## Acceptance criteria
 
-CI jobs (authored in `.github/workflows/ci.yml`): `format` (rustfmt check for the root crate and `examples/rust-app`); `rust` (ubuntu/macos/windows: `cargo clippy -p nsh-microphone --all-targets --all-features -- -D warnings`, `cargo test -p nsh-microphone --all-features --no-fail-fast`, plus the Rust example's clippy and tests); `package` (`scripts/publish-crates.sh verify` and `scripts/check-nsh-add.sh`); `cross-check` (clippy for aarch64-linux-android and wasm32-unknown-unknown; aarch64-apple-ios and aarch64-apple-ios-sim run in the macOS `rust` job); `typescript` (in `examples/tsx-app`: `nsh check`, `nsh build` with no warnings, `nsh test`, and `nsh check` in `examples/demo`); `demo` (nine-target packaging on master); `publish` and `pages` on master.
+CI jobs (authored in `.github/workflows/ci.yml`): `format` (rustfmt check for the root crate and `examples/rust-app`); `rust` (ubuntu/macos/windows: `cargo clippy -p nsh-microphone --all-targets --all-features -- -D warnings`, `cargo test -p nsh-microphone --all-features --no-fail-fast`, plus the Rust example's clippy and tests); `package` (`scripts/publish-crates.sh verify` and `scripts/check-nsh-add.sh`); `cross-check` (clippy for aarch64-linux-android and wasm32-unknown-unknown; aarch64-apple-ios and aarch64-apple-ios-sim run in the macOS `rust` job); `typescript` (in `examples/tsx-app`: `nsh check`, `nsh build` with no warnings, `nsh test`, and `nsh check` in `examples/demo`); `device-linux`, `device-apple`, `device-android`, `device-windows` and `device-web` (run `examples/device-app` against the real backends on virtual audio devices, emulators and headless Chrome with a fake microphone); `demo` (nine-target packaging on master); `publish` and `pages` on master.
 
 | Criterion | CI evidence | Rust | TypeScript |
 |---|---|---|---|
@@ -43,7 +43,7 @@ CI jobs (authored in `.github/workflows/ci.yml`): `format` (rustfmt check for th
 
 | Kind | Code | Message | Covers |
 |---|---|---|---|
-| `NotAvailable` | `ERR_MICROPHONE_NOT_AVAILABLE` | Microphone recording is not available on this device. | the web target (every method); every call on a disposed recorder; no input device (cpal `default_input_device()` returning `None`); cpal `ErrorKind::DeviceNotAvailable` and `HostUnavailable` |
+| `NotAvailable` | `ERR_MICROPHONE_NOT_AVAILABLE` | Microphone recording is not available on this device. | every call on a disposed recorder; no input device (cpal `default_input_device()` returning `None`); cpal `ErrorKind::DeviceNotAvailable` and `HostUnavailable`; on the web, a missing `navigator.mediaDevices` (insecure context or unsupported browser) or a rejected device request |
 | `PermissionDenied` | `ERR_MICROPHONE_PERMISSION_DENIED` | Recording was refused. Allow microphone access in the system settings. | record's `hasPermission` returning false; react-native-audio-api's `PermissionStatus` `'Denied'`; permission still not granted after the one request; cpal `ErrorKind::PermissionDenied` (microphone privacy settings) |
 | `Cancelled` | `ERR_MICROPHONE_CANCELLED` | The operation was cancelled. | a dismissed OS permission prompt (the Android layer reports the dismissal; record and react-native-audio-api surface the same event as a denial); a backend answering `Err(Cancelled)`. A user `cancel()` resolves `Ok(())`; this code marks refused prompts and backend cancels |
 | `InProgress` | `ERR_MICROPHONE_IN_PROGRESS` | A recording is already running. Stop or cancel it first. | record's platforms end the running take and start a new one — Android and Darwin both document `start()` as "next take"; our gate is what refuses, before the backend is touched |
@@ -91,4 +91,4 @@ The mapping happens in the platform layers (`src/platform/*`), which put the pla
 ## Out of scope
 
 - Speech-to-text. This library records audio; transcription is another library's job (the crate description says so).
-- Device and emulator runs in CI. AGENTS.md forbids building or testing on developer machines, and CI has no devices; the demo is packaged, but no runner records audio from real hardware.
+- Real hardware, real permission prompts, Firefox and Safari. CI's device jobs use virtual audio devices, Android emulators, the iOS simulator and headless Chrome with a fake microphone and auto-granted permission; the demo is packaged, but no runner records audio from real hardware or those browsers.
