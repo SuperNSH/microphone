@@ -43,7 +43,7 @@ background = []
 gstreamer = ["dep:gstreamer", "dep:gstreamer-app"]
 
 [dependencies]
-nsh-core = "0.11.1"
+nsh-core = "0.12.0"
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", default-features = false, features = ["sync"] }
 
@@ -66,7 +66,7 @@ objc2-foundation = "0.3"
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.22.4"
 ndk-context = "0.1.1"
-nsh-platform-android = { version = "0.11.1", default-features = false }
+nsh-platform-android = { version = "0.12.0", default-features = false }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 js-sys = "0.3"
@@ -76,5 +76,5 @@ web-sys = { version = "0.3", features = ["AudioContext", "AudioContextState", "A
 
 [dev-dependencies]
 tokio = { version = "1.54.1", default-features = false, features = ["rt", "macros", "time"] }
-nsh-engine = { version = "0.11.1", default-features = false }
-nsh-testing = { version = "0.11.1", default-features = false }
+nsh-engine = { version = "0.12.0", default-features = false }
+nsh-testing = { version = "0.12.0", default-features = false }
