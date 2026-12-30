@@ -65,4 +65,4 @@ function App() {
 mount(App);
 ```
 
-The demo uses the relative path `note.wav`. In your app, pass an absolute writable path. The [demo app](https://github.com/SuperNSH/microphone/blob/master/examples/demo/App.tsx) and the [Rust app](https://github.com/SuperNSH/microphone/blob/master/examples/rust-app/src/lib.rs) are complete projects.
+The demo uses the relative path `note.wav`. In your app, pass an absolute writable path. On the web the path is ignored and `stop` returns a `blob:` URL. The [demo app](https://github.com/SuperNSH/microphone/blob/master/examples/demo/App.tsx) and the [Rust app](https://github.com/SuperNSH/microphone/blob/master/examples/rust-app/src/lib.rs) are complete projects.

@@ -14,12 +14,13 @@
     "iOS",
     "Android",
     "Windows",
-    "Linux"
+    "Linux",
+    "Web"
   ],
   "features": [
     {
       "title": "WAV or PCM stream",
-      "body": "Write a WAV file, or receive 16-bit PCM chunks while recording. Compressed encoders are not supported yet."
+      "body": "Write a WAV file, or receive 16-bit PCM chunks while recording. Compressed files depend on the encoders the device or browser has."
     },
     {
       "title": "Live levels",

@@ -25,7 +25,7 @@ The required NSH release is listed in [`nsh.json`](https://github.com/SuperNSH/m
 
 ## Quick start
 
-Set the encoder. The default is `aacLc`, which no platform backend can encode yet, so a start without it fails.
+Set the encoder. The default is `aacLc`, which not every platform can write to a file, so set `encoder: "wav"` to record everywhere.
 
 ```tsx
 import { Recorder } from "nsh-microphone";
@@ -65,23 +65,26 @@ pub async fn finish_note(recorder: &Recorder) -> Result<Option<String>, Recorder
 
 | Platform | Backend | Recording |
 |---|---|---|
-| iOS | AVAudioEngine input tap | WAV and PCM |
-| macOS | AVAudioEngine input tap | WAV and PCM |
-| Windows | cpal (WASAPI) | WAV and PCM |
-| Linux | cpal (ALSA) | WAV and PCM |
-| Android | `AudioRecord` over JNI | WAV and PCM |
-| Web | none | `ERR_MICROPHONE_NOT_AVAILABLE` |
+| iOS | AVAudioEngine input tap | WAV, PCM and AAC, AMR, FLAC and Opus |
+| macOS | AVAudioEngine input tap | WAV, PCM and AAC, AMR, FLAC and Opus |
+| Windows | cpal (WASAPI) | WAV, PCM and AAC and FLAC |
+| Linux | cpal (ALSA) | WAV, PCM and GStreamer encoders (`gstreamer` feature) |
+| Android | `AudioRecord` over JNI | WAV, PCM and AAC, AMR, FLAC and Opus |
+| Web | AudioWorklet and MediaRecorder in the browser | WAV, PCM and browser-supported compressed encoders; file output is a `blob:` URL |
 
-The platform code is compiled and linted in CI. It has not been run against a real microphone there.
+CI compiles and lints the platform code, and its `device-web` job records in headless Chrome with a fake microphone. Real hardware, real permission prompts, Firefox and Safari are unverified.
 
 ## Limits
 
-- Only `wav` and `pcm16bits` are supported. Both write a WAV header to files. Every other encoder fails with `ERR_MICROPHONE_FORMAT_NOT_SUPPORTED`.
-- File recordings are held in memory and written when you call `stop`.
-- The default input device is always used. You can list devices but not pick one.
-- There is one platform recorder per app. Only one recording runs at a time, and calling `dispose` ends it for the rest of the process.
-- On iOS, an interruption such as a phone call stops capture for that recording. `resume` does not restart it. Stop to keep what was captured.
-- On Windows and Linux the permission check always answers granted. On macOS it answers granted when an input exists.
+- `wav` and `pcm16bits` work on every platform, both with a WAV header in files. Native backends also write compressed files where the device has an encoder: AAC, AMR, FLAC and Opus on Apple and Android, AAC and FLAC on Windows, and GStreamer encoders on Linux with the `gstreamer` feature. What a device can encode varies, so ask `isEncoderSupported`.
+- The web backend also supports `aacLc`, `opus` and `vorbis` when the browser can record them; call `isEncoderSupported` before choosing one. Other encoders fail with `ERR_MICROPHONE_FORMAT_NOT_SUPPORTED`.
+- Native platforms write files while recording. On the web, `output.path` is ignored and `stop` returns a `blob:` URL instead of writing a file; fetch the URL to read the bytes. Each file recording creates a new URL that holds its bytes in memory until you call `URL.revokeObjectURL(path)`.
+- `background` is accepted and ignored on the web.
+- The web needs a secure context (HTTPS or localhost) for microphone capture and AudioWorklet.
+- `deviceId` (`device_id`) picks an input from `listInputDevices`; without it the default input is used.
+- There is one platform recorder per app. Only one recording runs at a time, and `dispose` ends only that recorder's recording.
+- An interruption or a lost device pauses the recording. Call `resume` to continue it, or `stop` to keep what was captured.
+- On Linux the permission check always answers granted. On Windows it answers denied only when the privacy settings block the microphone.
 
 ## Next
 

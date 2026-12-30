@@ -6,7 +6,7 @@ Each entry says what was chosen and why. `docs/parity.md` lists what each API do
 
 ### NSH 0.11.1
 
-The build targets NSH 0.11.1, the release CI installs (`NSH_VERSION: v0.10.1`). It moved from 0.7.1 to 0.8.0 on 2026-12-04, to 0.8.1 with the root-layout move, to 0.9.0 on 2026-12-09, to 0.10.0 on 2026-12-18, and to 0.10.1 on 2026-12-18. The nsh-core, nsh-engine and nsh-testing versions were verified on crates.io. API names are read from the published `v0.10.1` sources; NSH's HEAD is never used as an API reference.
+The build targets NSH 0.11.1, the release CI installs (`NSH_VERSION: v0.11.1`). It moved from 0.7.1 to 0.8.0 on 2026-12-04, to 0.8.1 with the root-layout move, to 0.9.0 on 2026-12-09, to 0.10.0 on 2026-12-18, to 0.10.1 on 2026-12-18, and to 0.11.1 on 2026-12-27. The nsh-core, nsh-engine and nsh-testing versions were verified on crates.io. API names are read from the published `v0.10.1` sources; NSH's HEAD is never used as an API reference.
 
 ### cpal on Windows and Linux, the AVAudioEngine tap on every Apple target
 
@@ -14,7 +14,11 @@ The brief's recommended path was "cpal on desktop". Windows and Linux take it (c
 
 ### Platforms in scope
 
-iOS, macOS, Windows and Linux are real implementations. The web is an unsupported target: every backend call answers `ERR_MICROPHONE_NOT_AVAILABLE`, the precedent `nsh-biometrics` set. Device and emulator runs stay with the maintainers; CI has no devices.
+iOS, macOS, Windows, Linux and the web are real implementations. The web backend lives in `src/platform/web.rs`, selected on wasm32: Web Audio `AudioWorklet` produces PCM for streams and WAV or pcm16bits files, and `MediaRecorder` records the compressed encoders the browser reports as supported. CI compiles and lints every platform layer; its device jobs run the real backends on virtual audio devices, Android emulators, the iOS simulator and headless Chrome with a fake microphone. Real hardware, real permission prompts, Firefox and Safari are not run in CI.
+
+### The web backend stays in Rust, with no TSX backend or npm package
+
+NSH's web runtime runs TSX on the browser's JavaScript engine and Rust in WebAssembly, with native modules bridged to wasm exports, so `rustBackend()` reaches `src/platform/web.rs` without a separate TSX web backend. Browser APIs come from the existing wasm32 dependencies `web-sys`, `js-sys`, `wasm-bindgen` and `wasm-bindgen-futures`; nothing is added to the npm surface. File output cannot write the requested path in a browser, so `stop` ignores `output.path` and returns a `blob:` URL that the app owns and revokes; the crate does not revoke it, so an earlier take stays readable. `background` is accepted and ignored because browsers have no matching background-capture mode. `open` creates the `AudioContext` and starts `MediaRecorder` after awaiting `getUserMedia`, so Safari/iOS user-gesture timing remains unverified.
 
 ### Stable error codes
 
